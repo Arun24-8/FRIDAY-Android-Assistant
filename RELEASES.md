@@ -3,9 +3,10 @@
 FRIDAY checks the public latest-release API for the configured repository:
 `Arun24-8/FRIDAY-Android-Assistant`. The app and its background worker do not use
 GitHub credentials. The repository has been verified as public, so its Releases
-must remain publicly readable from the phones receiving updates. No stable
-release is currently published; `releases/latest` will return 404 until the
-first release is published. Do not embed a token in the app.
+must remain publicly readable from the phones receiving updates. The stable
+v1.2 release is published with its APK and update metadata; `releases/latest`
+now serves v1.2. Users still on FRIDAY 1.1 must install v1.2 manually once
+because 1.1 predates the updater. Do not embed a token in the app.
 
 ## Publishing version 1.2
 
