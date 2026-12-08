@@ -1,36 +1,59 @@
-**/.gradle/
-**/.kotlin/
-**/build/
-local.properties
-keystore.properties
+# Signing keys and certificates
 *.jks
 *.keystore
-.idea/
-*.iml
-*.log
-**/node_modules/
-**/dist/
-*.apk
-*.aab
-
-# Local and private configuration
-**/local.properties
-**/secrets.properties
-**/credentials.properties
-**/signing.properties
-*.key
-*.pem
 *.p12
 *.pfx
+*.pem
+*.key
 *.mobileprovision
+
+# Signing credentials
+keystore.properties
+key.properties
+secrets.properties
+credentials.properties
+signing.properties
+
+# Local environment and secrets
+local.properties
 .env
 .env.*
 !.env.example
 
-# Generated, temporary, and machine-specific files
+# Gradle and build outputs
+.gradle/
+.kotlin/
+**/build/
+*.apk
+*.aab
+*.hprof
+
+# Temporary and debug files
 .tmp/
+*.log
+jarvis-log.txt
+*.trace
+*.dump
+
+# IDE and editor settings
+.idea/
 .vscode/
 .cursor/
 .fleet/
-*.log
-jarvis-log.txt
+*.iml
+
+# Node/browser preview generated files
+node_modules/
+dist/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Personal exports and backups
+*.vcf
+*.csv
+*.sqlite
+*.db
+*.backup
