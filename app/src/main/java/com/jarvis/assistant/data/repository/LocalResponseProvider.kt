@@ -11,33 +11,42 @@ import java.util.Locale
  */
 class LocalResponseProvider {
     fun respondTo(message: String): String {
+        return respondToKnown(message) ?: (
+            "I don't have a device action for that. Try things like \"set an alarm for 8 am\", " +
+                "\"open YouTube\", \"call Amma\", \"send a message to Ramu saying I'm late\", " +
+                "or \"turn on the flashlight\"."
+            )
+    }
+
+    fun respondToKnown(message: String): String? {
         val text = message.trim()
         val lower = text.lowercase(Locale.ROOT)
+        val normalized = lower.trimEnd('.', '!', '?', ',').trim()
         return when {
-            lower.contains("hello") || lower == "hi" || lower.startsWith("hi ") ->
+            normalized.matches(Regex("^(?:hello|hi|hey)(?: friday)?$")) ->
                 "Hello. What would you like me to do?"
-            lower.contains("how are you") ->
+            normalized == "how are you" ->
                 "I'm operating normally and ready to assist."
-            lower.contains("your name") || lower.contains("who are you") ->
+            normalized.contains("your name") || normalized == "who are you" ->
                 "I'm FRIDAY, your personal assistant."
-            lower.contains("thank") ->
+            normalized.startsWith("thank") ->
                 "You're welcome."
-            lower.contains("good morning") ->
+            normalized == "good morning" ->
                 "Good morning. How can I help?"
-            lower.contains("good night") ->
+            normalized == "good night" ->
                 "Good night."
-            lower.startsWith("what can you do") || lower.startsWith("help") ->
+            normalized.startsWith("what can you do") || normalized == "help" ||
+                normalized.startsWith("help me") ->
                 "I can set alarms and timers, call contacts, send messages, open apps, " +
                     "turn on the flashlight, control volume and Wi-Fi, read the battery, " +
                     "tell the time or date, list your apps, open settings, and search the web."
-            Regex("\\btime\\b").containsMatchIn(lower) ->
+            Regex("^(?:what(?:'s| is) (?:the )?time|what time is it|tell me (?:the )?time|time now|current time)$")
+                .matches(normalized) ->
                 "It is ${SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())}."
-            Regex("\\bdate\\b|\\bday\\b").containsMatchIn(lower) ->
+            Regex("^(?:what(?:'s| is) (?:the )?(?:date|today|today's date)|what day is it|what is today|tell me (?:the )?date|date today)$")
+                .matches(normalized) ->
                 "Today is ${SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(Date())}."
-            else ->
-                "I don't have a device action for that. Try things like \"set an alarm for 8 am\", " +
-                    "\"open YouTube\", \"call Amma\", \"send a message to Ramu saying I'm late\", " +
-                    "or \"turn on the flashlight\"."
+            else -> null
         }
     }
 }

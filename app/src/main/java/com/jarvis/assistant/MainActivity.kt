@@ -1,9 +1,13 @@
 package com.jarvis.assistant
 
 import android.Manifest
+import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.app.Activity
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.provider.Settings
@@ -37,18 +41,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.room.Room
 import com.jarvis.assistant.command.AndroidActionExecutor
 import com.jarvis.assistant.command.AssistantCommand
 import com.jarvis.assistant.command.CommandOutcome
 import com.jarvis.assistant.command.CommandProcessor
-import com.jarvis.assistant.data.local.JarvisDatabase
+import com.jarvis.assistant.command.PendingCommand
+import com.jarvis.assistant.data.local.JarvisDatabaseFactory
+import com.jarvis.assistant.data.retention.ConversationHistoryCleanupWorker
 import com.jarvis.assistant.data.repository.ConversationRepository
 import com.jarvis.assistant.data.repository.LocalResponseProvider
+import com.jarvis.assistant.model.ConversationType
+import com.jarvis.assistant.search.DuckDuckGoSearchClient
+import com.jarvis.assistant.reminder.ReminderManager
 import com.jarvis.assistant.ui.screens.HomeScreen
 import com.jarvis.assistant.ui.theme.Cyan
 import com.jarvis.assistant.ui.theme.JarvisTheme
@@ -62,9 +72,11 @@ import com.jarvis.assistant.update.GitHubReleaseClient
 import com.jarvis.assistant.update.ReleaseMetadata
 import com.jarvis.assistant.update.UpdateCheckWorker
 import com.jarvis.assistant.update.UpdatePromptPolicy
+import com.jarvis.assistant.voice.PendingVoiceCommandStore
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,9 +86,12 @@ class MainActivity : ComponentActivity() {
     private val installedVersionName: String
         get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
-    private val database by lazy {
-        Room.databaseBuilder(applicationContext, JarvisDatabase::class.java, "jarvis.db")
-            .build()
+    private val database by lazy { JarvisDatabaseFactory.create(applicationContext) }
+    private val conversationRepository by lazy {
+        ConversationRepository(database.conversationDao())
+    }
+    private val reminderManager by lazy {
+        ReminderManager.create(applicationContext, database.reminderDao())
     }
 
     private val commandProcessor = CommandProcessor(LocalResponseProvider())
@@ -84,24 +99,35 @@ class MainActivity : ComponentActivity() {
     private val viewModel: JarvisViewModel by viewModels {
         JarvisViewModelFactory(
             context = applicationContext,
-            repository = ConversationRepository(database.conversationDao()),
+            repository = conversationRepository,
             commandProcessor = commandProcessor,
+            webSearchClient = DuckDuckGoSearchClient(),
+            reminderManager = reminderManager,
         )
     }
 
     private val actionExecutor = AndroidActionExecutor()
-    private var waitingCommand: AssistantCommand? = null
+    private var waitingCommand: PendingCommand? = null
     private var requestedPermission: String? = null
+    private var pendingCommandReceiverRegistered = false
+    private val pendingCommandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == PendingVoiceCommandStore.ACTION_AVAILABLE) {
+                resumePendingVoiceCommand()
+            }
+        }
+    }
 
     /** Result of a runtime-permission request for an action (calls, contacts, direct SMS). */
     private val actionPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val command = waitingCommand
+        val pending = waitingCommand
         val asked = requestedPermission
         waitingCommand = null
         requestedPermission = null
-        if (command == null) return@registerForActivityResult
+        if (pending == null) return@registerForActivityResult
+        val command = pending.command
         val outcome = if (granted) {
             actionExecutor.execute(this, command)
         } else if (command is AssistantCommand.CallContact &&
@@ -112,7 +138,7 @@ class MainActivity : ComponentActivity() {
         } else {
             CommandOutcome.Failed(commandProcessor.missingPermissionMessage(command))
         }
-        viewModel.completeAction(command, outcome)
+        viewModel.completeAction(pending, outcome)
     }
 
     private val installConfirmation = registerForActivityResult(
@@ -143,7 +169,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Asks for the permission an action needs; the result handler then executes the action. */
-    private fun requestPermission(command: AssistantCommand, permission: String) {
+    private fun requestPermission(command: PendingCommand, permission: String) {
         waitingCommand = command
         requestedPermission = permission
         actionPermission.launch(permission)
@@ -153,38 +179,63 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val activity = this
         UpdateCheckWorker.schedule(applicationContext)
+        ConversationHistoryCleanupWorker.schedule(applicationContext)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                conversationRepository.deleteExpiredConversations(System.currentTimeMillis())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e("FridayHistoryCleanup", "Startup conversation cleanup failed.", error)
+                withContext(Dispatchers.Main) {
+                    viewModel.addNotice("Conversation cleanup could not finish. FRIDAY will retry later.")
+                }
+            }
+            try {
+                reminderManager.reconcilePendingReminders()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e("FridayReminder", "Startup reminder recovery failed.", error)
+                withContext(Dispatchers.Main) {
+                    viewModel.addNotice("Some reminders could not be rescheduled. Check FRIDAY again later.")
+                }
+            }
+        }
         setContent {
             JarvisTheme {
                 val pendingAction by viewModel.pendingAction.collectAsState()
-                var confirmCommand by remember { mutableStateOf<AssistantCommand?>(null) }
+                var confirmCommand by remember { mutableStateOf<PendingCommand?>(null) }
 
-                fun run(command: AssistantCommand) {
+                fun run(pending: PendingCommand) {
+                    val command = pending.command
                     val permission = commandProcessor.permissionFor(command)
                     if (permission != null && !commandProcessor.hasPermission(activity, command)) {
-                        requestPermission(command, permission)
+                        requestPermission(pending, permission)
                         return
                     }
                     val second = commandProcessor.secondPermissionFor(command)
                     if (second != null && !commandProcessor.hasPermission(activity, command, second)) {
-                        requestPermission(command, second)
+                        requestPermission(pending, second)
                         return
                     }
                     val outcome = actionExecutor.execute(activity, command)
-                    viewModel.completeAction(command, outcome)
+                    viewModel.completeAction(pending, outcome)
                 }
 
                 LaunchedEffect(pendingAction?.id) {
                     val pending = pendingAction ?: return@LaunchedEffect
                     // Claim atomically before launching: no recomposition can run it twice.
-                    val command = viewModel.claimPendingAction(pending.id) ?: return@LaunchedEffect
-                    if (commandProcessor.needsConfirmation(command)) {
-                        confirmCommand = command
+                    val action = viewModel.claimPendingAction(pending.id) ?: return@LaunchedEffect
+                    if (commandProcessor.needsConfirmation(action.command)) {
+                        confirmCommand = action
                     } else {
-                        run(command)
+                        run(action)
                     }
                 }
 
-                confirmCommand?.let { command ->
+                confirmCommand?.let { pending ->
+                    val command = pending.command
                     AlertDialog(
                         onDismissRequest = { confirmCommand = null },
                         title = { Text("Confirm action") },
@@ -192,14 +243,14 @@ class MainActivity : ComponentActivity() {
                         confirmButton = {
                             TextButton(onClick = {
                                 confirmCommand = null
-                                run(command)
+                                run(pending)
                             }) { Text("Continue", color = Cyan) }
                         },
                         dismissButton = {
                             TextButton(onClick = {
                                 confirmCommand = null
                                 viewModel.completeAction(
-                                    command,
+                                    pending,
                                     CommandOutcome.Failed("Cancelled. Nothing was opened or sent."),
                                 )
                             }) { Text("Cancel") }
@@ -227,6 +278,62 @@ class MainActivity : ComponentActivity() {
         }
         checkForUpdates(manual = false)
         showPendingInstallResult()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!pendingCommandReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                pendingCommandReceiver,
+                IntentFilter(PendingVoiceCommandStore.ACTION_AVAILABLE),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            pendingCommandReceiverRegistered = true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshWakeWordRequested()
+        resumePendingVoiceCommand()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        resumePendingVoiceCommand()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            viewModel.refreshWakeWordRequested()
+            resumePendingVoiceCommand()
+        }
+    }
+
+    override fun onStop() {
+        if (pendingCommandReceiverRegistered) {
+            unregisterReceiver(pendingCommandReceiver)
+            pendingCommandReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    private fun resumePendingVoiceCommand() {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard.isDeviceLocked || keyguard.isKeyguardLocked) return
+        try {
+            val command = PendingVoiceCommandStore.consume(this) ?: return
+            getSystemService(NotificationManager::class.java)
+                .cancel(PendingVoiceCommandStore.NOTIFICATION_ID)
+            viewModel.submitText(command, ConversationType.WAKE_WORD)
+        } catch (error: IOException) {
+            Log.e(TAG, "Could not safely resume a pending voice command.", error)
+            viewModel.addNotice(error.message ?: "FRIDAY could not safely resume the pending operation.")
+        }
     }
 
     private fun showPendingInstallResult() {
@@ -332,9 +439,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    !packageManager.canRequestPackageInstalls()
-                ) {
+                if (!packageManager.canRequestPackageInstalls()) {
                     updateDialog = UpdateDialogState.Available(
                         release,
                         error = "Allow FRIDAY to install this update in Android Settings, then select UPDATE NOW again.",

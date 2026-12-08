@@ -19,6 +19,7 @@ class SpeechOutputController(
     private var initializationComplete = false
     private var pendingText: String? = null
     private var engine: TextToSpeech? = null
+    private var speechRate = 1f
 
     init {
         engine = TextToSpeech(context.applicationContext) { status ->
@@ -34,6 +35,7 @@ class SpeechOutputController(
                     initialized = false
                     listener.onFailure("The device does not have a voice for your language.")
                 } else {
+                    engine?.setSpeechRate(speechRate)
                     listener.onReady()
                     pendingText?.let { text ->
                         pendingText = null
@@ -67,6 +69,11 @@ class SpeechOutputController(
     fun stop() {
         pendingText = null
         engine?.stop()
+    }
+
+    fun setSpeechRate(rate: Float) {
+        speechRate = rate.coerceIn(0.75f, 1.35f)
+        if (initialized) engine?.setSpeechRate(speechRate)
     }
 
     fun shutdown() {

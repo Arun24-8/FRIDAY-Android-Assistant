@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.jarvis.assistant.data.repository.LocalResponseProvider
 
 /**
@@ -18,6 +19,8 @@ class CommandProcessor(private val responseProvider: LocalResponseProvider) {
     fun parse(text: String): CommandParseResult = parser.parse(text)
 
     fun conversationalResponse(text: String): String = responseProvider.respondTo(text)
+
+    fun knownConversationalResponse(text: String): String? = responseProvider.respondToKnown(text)
 
     /** Describes an action and the permission it needs. Returned before execution so the
      * Activity can request missing permissions, then execute the same command. */
@@ -75,7 +78,7 @@ class CommandProcessor(private val responseProvider: LocalResponseProvider) {
         AndroidActionExecutor().execute(activity, command)
 
     /** Turns a URI such as tel:+1... into a dial/send intent target. */
-    fun callUri(number: String): Uri = Uri.parse("tel:${Uri.encode(number)}")
+    fun callUri(number: String): Uri = "tel:${Uri.encode(number)}".toUri()
 
-    fun smsUri(number: String): Uri = Uri.parse("smsto:${Uri.encode(number)}")
+    fun smsUri(number: String): Uri = "smsto:${Uri.encode(number)}".toUri()
 }

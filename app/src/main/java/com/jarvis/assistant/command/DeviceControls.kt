@@ -10,9 +10,9 @@ import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
-import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.net.toUri
 import java.util.Locale
 
 /**
@@ -54,12 +54,7 @@ internal class DeviceControls(private val tag: String) {
     fun mute(activity: Activity, mute: Boolean): CommandOutcome {
         val manager = audio(activity)
         val target = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
-        } else {
-            @Suppress("DEPRECATION")
-            manager.setStreamMute(AudioManager.STREAM_MUSIC, mute)
-        }
+        manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
         val isMuted = manager.isStreamMute(AudioManager.STREAM_MUSIC)
         return if (isMuted == mute) {
             CommandOutcome.Completed(if (mute) "Muted." else "Unmuted.")
@@ -183,7 +178,7 @@ internal class DeviceControls(private val tag: String) {
 
     fun webSearch(activity: Activity, query: String): CommandOutcome {
         activity.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")),
+            Intent(Intent.ACTION_VIEW, "https://www.google.com/search?q=${Uri.encode(query)}".toUri()),
         )
         return CommandOutcome.HandedOff("Searched the web for \"$query\".")
     }

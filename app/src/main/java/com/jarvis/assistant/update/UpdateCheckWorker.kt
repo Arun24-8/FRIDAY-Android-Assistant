@@ -68,15 +68,13 @@ class UpdateCheckWorker(
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    "FRIDAY updates",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ),
-            )
-        }
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                "FRIDAY updates",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ),
+        )
 
         val openApp = PendingIntent.getActivity(
             applicationContext,

@@ -44,7 +44,11 @@ class SpeechRecognitionController(
             }
             isOnDevice = onDeviceAvailable
             recognizer = if (isOnDevice) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(appContext)
+                }
             } else {
                 SpeechRecognizer.createSpeechRecognizer(appContext)
             }.also { it.setRecognitionListener(recognitionListener) }

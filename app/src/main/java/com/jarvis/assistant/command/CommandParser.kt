@@ -39,6 +39,7 @@ class CommandParser {
                     "from here. I can lower the media volume, or open Do Not Disturb settings if you want.",
             )
         }
+        parseReminder(text)?.let { return it }
         deviceCommand(text)?.let { return it }
         // Compound requests such as "open whatsapp and send a message to Amma saying I am late":
         // open the app first, then run the second clause, instead of treating the whole
@@ -212,6 +213,44 @@ class CommandParser {
         }
         if (seconds !in 1..Int.MAX_VALUE.toLong()) return clarify("The timer duration must be positive and within Android's supported range.")
         return CommandParseResult.Action(AssistantCommand.SetTimer(seconds.toInt()))
+    }
+
+    private fun parseReminder(text: String): CommandParseResult? {
+        if (Regex("^(?:list|show) (?:my )?reminders$").matches(text)) {
+            return CommandParseResult.Action(AssistantCommand.ListReminders)
+        }
+        val cancel = Regex("^(?:cancel|delete|remove) (?:my )?reminder(?: (?:number )?(\\d+))?$")
+            .matchEntire(text)
+        if (cancel != null) {
+            val id = cancel.groupValues[1].toLongOrNull()
+                ?: return clarify("Say “cancel reminder” followed by its ID from “list reminders.”")
+            if (id <= 0L) return clarify("The reminder ID must be a positive number.")
+            return CommandParseResult.Action(AssistantCommand.CancelReminder(id))
+        }
+
+        val reminderPrefix = Regex("^(?:remind me(?: to)?|set (?:a )?reminder(?: to)?)(?: |$)")
+        if (!reminderPrefix.containsMatchIn(text)) return null
+        val match = Regex(
+            "^(?:remind me(?: to)?|set (?:a )?reminder(?: to)?) (.+) in " +
+                "([a-z0-9 -]+?) (seconds?|minutes?|hours?|days?)$",
+        ).matchEntire(text) ?: return clarify(
+            "Say what to remember and when, for example “remind me to take a break in 10 minutes.”",
+        )
+
+        val title = match.groupValues[1].trim()
+        val quantity = number(match.groupValues[2].trim())
+            ?: return clarify("I couldn't understand that reminder time. Use a number of seconds, minutes, hours, or days.")
+        if (title.isBlank()) return clarify("What should I remind you about?")
+        if (quantity == 0) return clarify("A reminder time must be greater than zero.")
+        val multiplier = when {
+            match.groupValues[3].startsWith("second") -> 1_000L
+            match.groupValues[3].startsWith("minute") -> 60_000L
+            match.groupValues[3].startsWith("hour") -> 3_600_000L
+            else -> 86_400_000L
+        }
+        return CommandParseResult.Action(
+            AssistantCommand.SetReminder(title, quantity.toLong() * multiplier),
+        )
     }
 
     private fun parseCall(text: String): CommandParseResult? {

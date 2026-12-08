@@ -46,6 +46,10 @@ class AndroidActionExecutor {
                 AssistantCommand.ListApps -> controls.listApps(activity)
                 is AssistantCommand.OpenSettings -> controls.openSettings(activity, command.page)
                 is AssistantCommand.WebSearch -> controls.webSearch(activity, command.query)
+                is AssistantCommand.SetReminder,
+                is AssistantCommand.CancelReminder,
+                AssistantCommand.ListReminders ->
+                    CommandOutcome.Failed("FRIDAY could not route that reminder request.")
                 AssistantCommand.Cancel -> CommandOutcome.Completed("Cancelled. Nothing was done.")
             }
         } catch (_: ActivityNotFoundException) {

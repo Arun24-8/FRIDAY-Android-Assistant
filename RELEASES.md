@@ -3,12 +3,12 @@
 FRIDAY checks the public latest-release API for the configured repository:
 `Arun24-8/FRIDAY-Android-Assistant`. The app and its background worker do not use
 GitHub credentials. The repository has been verified as public, so its Releases
-must remain publicly readable from the phones receiving updates. The stable
-v1.2 release is published with its APK and update metadata; `releases/latest`
-now serves v1.2. Users still on FRIDAY 1.1 must install v1.2 manually once
-because 1.1 predates the updater. Do not embed a token in the app.
+must remain publicly readable from the phones receiving updates. Stable v1.3
+remains published with its APK and update metadata; `releases/latest` points to
+the newest stable release. Users still on FRIDAY 1.1 must install v1.2 manually
+once because 1.1 predates the updater. Do not embed a token in the app.
 
-## Publishing version 1.2
+## Previously published version 1.2
 
 1. Build the `release` variant with the original keystore and original signing
    certificate. Provide the four `FRIDAY_RELEASE_*` Gradle properties through
@@ -58,6 +58,45 @@ gh release create v1.2 `
 The CLI command only uploads the files when the maintainer runs it. Do not run
 it until the release is approved and the repository is publicly readable.
 
+## Published version 1.3
+
+FRIDAY 1.3 (`versionCode = 4`) is published as a stable public release. The
+signed APK is `app/build/outputs/apk/release/FRIDAY-v1.3.apk`; its SHA-256 is
+`dbb7b910d33c2f0e5c76936da1f9c37ed1bcc6b107f3f4f903313cbc83a1304b`.
+
+Release assets:
+
+- Release: https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/tag/v1.3
+- APK: https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v1.3/FRIDAY-v1.3.apk
+- Metadata: https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v1.3/FRIDAY-update.json
+
+At publication, the public latest-release API returned v1.3 and its metadata
+asset contained the exact APK URL and checksum. The release tag targets commit
+`bfe9961` on `main`; that release task uploaded the verified assets but did not
+push local source changes.
+
+## FRIDAY v2.0 release package
+
+The v2.0 release candidate uses tag `v2.0`, version code 5, and asset names
+`FRIDAY-v2.0.apk` and `FRIDAY-update.json`. The APK SHA-256 is
+`9904a8daeecdbbacee95f0626a33300184cee97d8f4dda55edc0afddd3cb5688`.
+The metadata points to
+`https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v2.0/FRIDAY-v2.0.apk`.
+Use the original release keystore and certificate for this and future builds.
+
+The v2.0 notes cover the refreshed interface, compact Recents and full-chat
+navigation, separate Wake Word and Tap & Speak histories, seven-day retention,
+reminders, local FRIDAY wake-word detection, screen-off command handoff, and
+optional free DuckDuckGo search with clickable sources. Wake-word detection is
+local; microphone and notification permissions apply to their respective
+features, and search queries are sent to DuckDuckGo only when invoked. Physical
+device verification is incomplete for conversation preservation/routing,
+reminders, screen-off activation, locked-command resumption, service restart,
+and the Recents UI. Android and manufacturer background restrictions apply;
+general Indian-accent recognition is not claimed. A compound request that
+combines opening an app with creating a reminder is not supported; issue the
+reminder as a separate command.
+
 ## Every later release
 
 For each update, increment `versionCode`, set the next `versionName`, use tag
@@ -71,3 +110,23 @@ Android and WorkManager may defer periodic checks; notifications are not
 immediate or guaranteed. WorkManager checks about once per day when network is
 available. If notifications are denied, FRIDAY checks and can show the update
 dialog on the next app launch.
+
+FRIDAY 1.3 uses free DuckDuckGo HTML results without an API key or billing
+account. Answers are composed from result snippets and may be incomplete or
+temporarily unavailable; this is not a full Google Search API or AI-generated
+summary.
+
+## Screen-off wake-word behavior in the current source
+
+The current local source changes keep the user-enabled microphone foreground
+service active with a partial CPU wake lock, which can increase battery use.
+Android or device-manufacturer battery controls may still stop the service;
+FRIDAY reports when it was requested but is no longer running and does not
+restart it from the background. Commands that need an Activity are encrypted
+with an Android Keystore AES-GCM key and held in a single-use local queue. FRIDAY
+speaks “Unlock your phone to perform operations” while locked, then resumes the
+command when the app returns to the foreground after unlock or the user taps its
+notification. Messaging retains its existing confirmation flow. Android may
+defer or block background activity launches, so tapping the notification may be
+required. These source changes are not part of the published v1.3 APK, and
+screen-off behavior has not been tested on the iQOO Neo 9 Pro.

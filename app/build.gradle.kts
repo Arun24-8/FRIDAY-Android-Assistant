@@ -21,6 +21,10 @@ android {
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     if (hasReleaseSigningProperties) {
         signingConfigs {
             create("release") {
@@ -36,8 +40,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 5
+        versionName = "2.0"
     }
 
     compileOptions {
@@ -107,9 +111,11 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.3")
     implementation("androidx.room:room-ktx:2.8.3")
     ksp("androidx.room:room-compiler:2.8.3")
+    implementation("org.jsoup:jsoup:1.18.3")
 
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

@@ -1,5 +1,7 @@
 package com.jarvis.assistant.command
 
+import com.jarvis.assistant.model.ConversationType
+
 sealed interface AssistantCommand {
     data class SetAlarm(val hour: Int, val minute: Int) : AssistantCommand
     data class SetTimer(val seconds: Int) : AssistantCommand
@@ -26,6 +28,9 @@ sealed interface AssistantCommand {
     data object ListApps : AssistantCommand
     data class OpenSettings(val page: String) : AssistantCommand
     data class WebSearch(val query: String) : AssistantCommand
+    data class SetReminder(val title: String, val delayMillis: Long) : AssistantCommand
+    data class CancelReminder(val reminderId: Long) : AssistantCommand
+    data object ListReminders : AssistantCommand
     data object Cancel : AssistantCommand
 }
 
@@ -35,4 +40,8 @@ sealed interface CommandParseResult {
     data object Conversation : CommandParseResult
 }
 
-data class PendingCommand(val id: Long, val command: AssistantCommand)
+data class PendingCommand(
+    val id: Long,
+    val command: AssistantCommand,
+    val conversationType: ConversationType,
+)

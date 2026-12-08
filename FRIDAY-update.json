@@ -1,0 +1,8 @@
+{
+  "versionCode": 5,
+  "versionName": "2.0",
+  "releaseNotes": "FRIDAY v2.0 includes a refreshed interface, compact Recent Conversations with navigation to full chats, and separate Wake Word and Tap & Speak histories. It adds seven-day conversation retention, persistent reminders, FRIDAY-only local wake-word detection, wake-word service status with manual restart, screen-off listening with locked-command handoff, and optional free DuckDuckGo search with clickable sources. Wake-word detection is processed locally; microphone and notification permissions are used for their respective features, and web queries are sent to DuckDuckGo only when search is used. Physical-device testing is incomplete: conversation preservation and routing, reminders, screen-off activation, locked-command resumption, service restart, and the Recents UI have not all been verified. A combined open-app-and-reminder request is unsupported; issue the reminder separately. Android and device-manufacturer background restrictions apply; general Indian-accent recognition is not claimed.",
+  "apkFileName": "FRIDAY-v2.0.apk",
+  "apkUrl": "https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v2.0/FRIDAY-v2.0.apk",
+  "sha256": "9904a8daeecdbbacee95f0626a33300184cee97d8f4dda55edc0afddd3cb5688"
+}

@@ -192,6 +192,29 @@ class CommandParserTest {
     }
 
     @Test
+    fun `relative reminder supports minutes and hours`() {
+        assertEquals(
+            AssistantCommand.SetReminder("take a break", 10 * 60_000L),
+            action("Remind me to take a break in 10 minutes"),
+        )
+        assertEquals(
+            AssistantCommand.SetReminder("call mom", 2 * 60 * 60_000L),
+            action("set a reminder to call mom in two hours"),
+        )
+    }
+
+    @Test
+    fun `reminder list and cancellation commands parse`() {
+        assertEquals(AssistantCommand.ListReminders, action("list my reminders"))
+        assertEquals(AssistantCommand.CancelReminder(42), action("cancel reminder 42"))
+    }
+
+    @Test
+    fun `incomplete reminder asks for a time instead of becoming a conversation`() {
+        assertTrue(clarification("remind me to drink water").contains("when"))
+    }
+
+    @Test
     fun `open with article`() {
         assertEquals(AssistantCommand.OpenApp("messages"), action("open the messages"))
     }
