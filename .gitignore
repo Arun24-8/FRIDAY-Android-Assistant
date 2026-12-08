@@ -2,6 +2,9 @@
 **/.kotlin/
 **/build/
 local.properties
+keystore.properties
+*.jks
+*.keystore
 .idea/
 *.iml
 *.log
@@ -9,3 +12,25 @@ local.properties
 **/dist/
 *.apk
 *.aab
+
+# Local and private configuration
+**/local.properties
+**/secrets.properties
+**/credentials.properties
+**/signing.properties
+*.key
+*.pem
+*.p12
+*.pfx
+*.mobileprovision
+.env
+.env.*
+!.env.example
+
+# Generated, temporary, and machine-specific files
+.tmp/
+.vscode/
+.cursor/
+.fleet/
+*.log
+jarvis-log.txt

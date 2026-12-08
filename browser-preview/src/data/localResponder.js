@@ -9,7 +9,7 @@ export function createLocalResponse(message) {
     return 'I’m operating normally and ready to assist.'
   }
   if (lower.includes('your name') || lower.includes('who are you')) {
-    return 'I’m JARVIS, your personal assistant.'
+    return 'I’m FRIDAY, your personal assistant.'
   }
   if (lower.includes('time')) {
     return `The current time is ${new Intl.DateTimeFormat(undefined, {

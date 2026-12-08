@@ -1,0 +1,7 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:targetApi="tiramisu">
+    <background android:drawable="@color/friday_icon_background" />
+    <foreground android:drawable="@drawable/friday_launcher_foreground" />
+    <monochrome android:drawable="@drawable/friday_launcher_monochrome" />
+</adaptive-icon>

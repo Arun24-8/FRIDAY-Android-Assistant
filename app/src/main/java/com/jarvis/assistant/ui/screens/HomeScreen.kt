@@ -1,7 +1,10 @@
 package com.jarvis.assistant.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +71,8 @@ import com.jarvis.assistant.ui.theme.Navy
 import com.jarvis.assistant.ui.theme.Panel
 import com.jarvis.assistant.ui.viewmodel.AssistantStatus
 import com.jarvis.assistant.ui.viewmodel.JarvisViewModel
+import com.jarvis.assistant.voice.WakeWordMode
+import com.jarvis.assistant.voice.WakeWordUiState
 
 private data class QuickAction(
     val label: String,
@@ -81,12 +87,18 @@ private val quickActions = listOf(
 )
 
 @Composable
-fun HomeScreen(viewModel: JarvisViewModel) {
+fun HomeScreen(
+    viewModel: JarvisViewModel,
+    appVersion: String,
+    onCheckUpdates: () -> Unit,
+) {
     val context = LocalContext.current
     val messages by viewModel.messages.collectAsState()
     val status by viewModel.status.collectAsState()
     val notice by viewModel.notice.collectAsState()
+    val wakeWordState by viewModel.wakeWordState.collectAsState()
     var showClearConfirmation by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -95,6 +107,23 @@ fun HomeScreen(viewModel: JarvisViewModel) {
             viewModel.startListening()
         } else {
             viewModel.addNotice("Microphone permission was denied. Allow it in app settings to use voice input.")
+        }
+    }
+
+    val backgroundListeningPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val microphoneGranted = results[Manifest.permission.RECORD_AUDIO]
+            ?: ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+            (results[Manifest.permission.POST_NOTIFICATIONS]
+                ?: ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED)
+        when {
+            !microphoneGranted -> viewModel.addNotice("Microphone permission is required for wake-word listening.")
+            !notificationsGranted -> viewModel.addNotice("Allow notifications so Android can show the required persistent listening notification.")
+            else -> viewModel.startBackgroundWakeWordListening()
         }
     }
 
@@ -117,6 +146,32 @@ fun HomeScreen(viewModel: JarvisViewModel) {
             textContentColor = Muted,
         )
     }
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("FRIDAY SETTINGS", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Version $appVersion", color = Muted)
+                    Text("Check the official GitHub release for a newer version.", color = Muted)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSettings = false
+                    onCheckUpdates()
+                }) { Text("CHECK FOR UPDATES", color = Cyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettings = false }) {
+                    Text("CLOSE", color = Muted)
+                }
+            },
+            containerColor = Panel,
+            titleContentColor = Color.White,
+            textContentColor = Muted,
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -130,14 +185,14 @@ fun HomeScreen(viewModel: JarvisViewModel) {
             .padding(horizontal = 22.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        Header(onSettingsClick = { viewModel.addNotice("Settings are coming soon.") })
+        Header(onSettingsClick = { showSettings = true })
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Text(
-                "Hello! I am JARVIS.",
+                "Hello! I am FRIDAY.",
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -205,6 +260,32 @@ fun HomeScreen(viewModel: JarvisViewModel) {
             }
         }
 
+        BackgroundWakeWordCard(
+            state = wakeWordState,
+            onToggle = { enabled ->
+                if (!enabled) {
+                    viewModel.stopBackgroundWakeWordListening()
+                } else {
+                    val requiredPermissions = buildList {
+                        add(Manifest.permission.RECORD_AUDIO)
+                        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    val allGranted = requiredPermissions.all { permission ->
+                        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+                    }
+                    if (allGranted) viewModel.startBackgroundWakeWordListening()
+                    else backgroundListeningPermissions.launch(requiredPermissions.toTypedArray())
+                }
+            },
+            onBatterySettings = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }.onFailure {
+                    viewModel.addNotice("Open Android Settings → Apps → FRIDAY → Battery to allow background activity.")
+                }
+            },
+        )
+
         SectionHeading("CONVERSATION")
         ConversationPanel(messages)
 
@@ -241,13 +322,64 @@ fun HomeScreen(viewModel: JarvisViewModel) {
             }
         }
         Text(
-            "POWERED BY JARVIS",
+            "POWERED BY FRIDAY",
             modifier = Modifier.fillMaxWidth(),
             color = Color(0xFF4F6075),
             fontSize = 9.sp,
             textAlign = TextAlign.Center,
             letterSpacing = 2.sp,
         )
+    }
+}
+
+@Composable
+private fun BackgroundWakeWordCard(
+    state: WakeWordUiState,
+    onToggle: (Boolean) -> Unit,
+    onBatterySettings: () -> Unit,
+) {
+    val enabled = state.mode != WakeWordMode.OFF && state.mode != WakeWordMode.ERROR
+    val description = when (state.mode) {
+        WakeWordMode.OFF -> "Off. Enable this only while you want FRIDAY to listen in the background."
+        WakeWordMode.STARTING -> "Starting the offline FRIDAY detector…"
+        WakeWordMode.WAITING_FOR_WAKE_WORD -> "Waiting for the wake word “FRIDAY”."
+        WakeWordMode.COMMAND_LISTENING -> "FRIDAY activated. Listening for your command."
+        WakeWordMode.PROCESSING -> "Processing the command on this device."
+        WakeWordMode.SPEAKING -> "FRIDAY is responding, then it will wait for “FRIDAY” again."
+        WakeWordMode.ERROR -> state.message ?: "Background listening stopped."
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Panel.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
+            .border(1.dp, Cyan.copy(alpha = if (enabled) 0.35f else 0.12f), RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("BACKGROUND WAKE WORD", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+                Text(description, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(checked = enabled, onCheckedChange = onToggle)
+        }
+        Text(
+            state.message ?: "Wake detection is offline. Command recognition uses the speech service available on this device.",
+            color = if (state.mode == WakeWordMode.ERROR) Color(0xFFFFBE55) else Muted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        if (enabled) {
+            TextButton(onClick = onBatterySettings) {
+                Text("Battery settings", color = Cyan, fontSize = 12.sp)
+            }
+        }
     }
 }
 
@@ -263,11 +395,11 @@ private fun Header(onSettingsClick: () -> Unit) {
                 .border(1.dp, Cyan.copy(alpha = 0.55f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text("J", color = Cyan, fontSize = 22.sp, fontWeight = FontWeight.Light)
+            Text("F", color = Cyan, fontSize = 22.sp, fontWeight = FontWeight.Light)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text("JARVIS", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+            Text("FRIDAY", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
             Text("PERSONAL AI ASSISTANT", color = Muted, fontSize = 8.sp, letterSpacing = 1.5.sp)
         }
         IconButton(onClick = onSettingsClick) {

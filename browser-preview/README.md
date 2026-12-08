@@ -1,6 +1,6 @@
-# JARVIS Browser Preview
+# FRIDAY Browser Preview
 
-This JavaScript browser app is a separate preview of the native Android JARVIS interface. It uses browser speech recognition and speech synthesis where available, local response logic, and `localStorage` for conversation history.
+This JavaScript browser app is a separate preview of the native Android FRIDAY interface. It uses browser speech recognition and speech synthesis where available, local response logic, and `localStorage` for conversation history.
 
 ## Run locally
 

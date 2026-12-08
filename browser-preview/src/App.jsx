@@ -74,9 +74,9 @@ function App() {
 
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true"><span>J</span></div>
+          <div className="brand-mark" aria-hidden="true"><span>F</span></div>
           <div className="brand-copy">
-            <div className="brand-name">JARVIS</div>
+            <div className="brand-name">FRIDAY</div>
             <div className="brand-subtitle">PERSONAL AI ASSISTANT</div>
           </div>
         </div>
@@ -93,7 +93,7 @@ function App() {
         <section className="assistant-column" aria-labelledby="welcome-title">
           <div className="welcome-block">
             <div className="eyebrow"><span /> YOUR PERSONAL ASSISTANT</div>
-            <h1 id="welcome-title">Hello! I am <span>JARVIS.</span></h1>
+            <h1 id="welcome-title">Hello! I am <span>FRIDAY.</span></h1>
             <p className="welcome-subtitle">How can I help you today?</p>
             <div className={`status-pill status-${status.toLowerCase()}`}>
               <span className="status-dot" />{status}
@@ -128,7 +128,7 @@ function App() {
               {status === 'READY' && 'TAP TO SPEAK'}
               {status === 'LISTENING' && 'I’M LISTENING'}
               {status === 'PROCESSING' && 'PROCESSING'}
-              {status === 'SPEAKING' && 'JARVIS IS SPEAKING'}
+              {status === 'SPEAKING' && 'FRIDAY IS SPEAKING'}
             </span>
             <span className="caption-sub">
               {status === 'READY' && 'Voice or message — your choice'}
@@ -152,7 +152,7 @@ function App() {
           )}
 
           <form className="message-form" onSubmit={submitMessage}>
-            <label className="visually-hidden" htmlFor="message-input">Send a text message to JARVIS</label>
+            <label className="visually-hidden" htmlFor="message-input">Send a text message to FRIDAY</label>
             <input
               id="message-input"
               value={draft}
@@ -207,7 +207,7 @@ function App() {
           <div className={`conversation-body ${messages.length === 0 ? 'is-empty' : ''}`} ref={conversationRef} aria-live="polite">
             {messages.length === 0 ? (
               <div className="empty-state">
-                <div className="empty-orbit"><span className="empty-core">J</span></div>
+                <div className="empty-orbit"><span className="empty-core">F</span></div>
                 <h3>A clear channel.</h3>
                 <p>Your conversation will appear here.<br />Speak or send a message to begin.</p>
                 <div className="empty-signal"><span /><span /><span /><span /><span /></div>
@@ -216,10 +216,10 @@ function App() {
               <div className="message-list">
                 {messages.map((message) => (
                   <article className={`message-row message-${message.sender}`} key={message.id}>
-                    {message.sender === 'assistant' && <div className="message-avatar">J</div>}
+                    {message.sender === 'assistant' && <div className="message-avatar">F</div>}
                     <div className="message-content">
                       <div className="message-meta">
-                        <span>{message.sender === 'assistant' ? 'JARVIS' : 'YOU'}</span>
+                        <span>{message.sender === 'assistant' ? 'FRIDAY' : 'YOU'}</span>
                         <time dateTime={new Date(message.timestamp).toISOString()}>{formatTime(message.timestamp)}</time>
                       </div>
                       <div className="message-bubble">{message.text}</div>
@@ -227,7 +227,7 @@ function App() {
                   </article>
                 ))}
                 {status === 'PROCESSING' && (
-                  <div className="thinking-row"><span /><span /><span /> JARVIS is thinking</div>
+                  <div className="thinking-row"><span /><span /><span /> FRIDAY is thinking</div>
                 )}
               </div>
             )}
@@ -252,7 +252,7 @@ function App() {
       </main>
 
       <footer className="app-footer">
-        <span><span className="footer-orbit">◉</span> POWERED BY JARVIS</span>
+        <span><span className="footer-orbit">◉</span> POWERED BY FRIDAY</span>
         <span>{supportsSpeechInput() ? 'VOICE READY' : 'VOICE INPUT NOT SUPPORTED IN THIS BROWSER'}</span>
         <span>LOCAL RESPONSE MODE <i /></span>
       </footer>

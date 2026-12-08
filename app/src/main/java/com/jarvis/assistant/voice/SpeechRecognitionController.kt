@@ -12,6 +12,7 @@ import java.util.Locale
 class SpeechRecognitionController(
     context: Context,
     private val listener: Listener,
+    private val onDeviceOnly: Boolean = false,
 ) {
     interface Listener {
         fun onListeningStarted()
@@ -33,8 +34,15 @@ class SpeechRecognitionController(
 
         try {
             destroyRecognizer()
-            isOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            val onDeviceAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+            if (onDeviceOnly && !onDeviceAvailable) {
+                listener.onFailure(
+                    "Offline command recognition is unavailable. Install an on-device speech service, then try again.",
+                )
+                return
+            }
+            isOnDevice = onDeviceAvailable
             recognizer = if (isOnDevice) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
             } else {
@@ -48,6 +56,7 @@ class SpeechRecognitionController(
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
             recognizer?.startListening(intent)
         } catch (error: RuntimeException) {

@@ -46,7 +46,7 @@ fun ConversationBubble(message: ConversationMessage) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                if (isUser) "YOU" else "JARVIS",
+                if (isUser) "YOU" else "FRIDAY",
                 color = if (isUser) Cyan else Color(0xFF81AFFF),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
