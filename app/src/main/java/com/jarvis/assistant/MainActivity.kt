@@ -47,6 +47,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.jarvis.assistant.alarm.FridayAlarmManager
 import com.jarvis.assistant.command.AndroidActionExecutor
 import com.jarvis.assistant.command.AssistantCommand
 import com.jarvis.assistant.command.CommandOutcome
@@ -66,6 +67,7 @@ import com.jarvis.assistant.ui.theme.Muted
 import com.jarvis.assistant.ui.theme.Panel
 import com.jarvis.assistant.ui.viewmodel.JarvisViewModel
 import com.jarvis.assistant.ui.viewmodel.JarvisViewModelFactory
+import com.jarvis.assistant.overlay.FridayWidgetProvider
 import com.jarvis.assistant.update.ApkUpdateInstaller
 import com.jarvis.assistant.update.DownloadProgress
 import com.jarvis.assistant.update.GitHubReleaseClient
@@ -175,6 +177,78 @@ class MainActivity : ComponentActivity() {
         actionPermission.launch(permission)
     }
 
+    /**
+     * Deletes every alarm in FRIDAY's own registry, then reports exactly what Android accepted.
+     * Alarms created by the user or by other apps are never part of the registry, so they are
+     * never touched.
+     */
+    private fun deleteAllFridayAlarms(pending: PendingCommand) {
+        lifecycleScope.launch {
+            val outcome = try {
+                val result = withContext(Dispatchers.IO) {
+                    FridayAlarmManager(applicationContext, database.fridayAlarmDao())
+                        .deleteAll(this@MainActivity)
+                }
+                when {
+                    result.attempted == 0 ->
+                        CommandOutcome.Completed("You have no FRIDAY alarms to delete.")
+                    result.complete ->
+                        CommandOutcome.Completed("Deleted all ${result.deleted} FRIDAY alarms.")
+                    result.deleted == 0 ->
+                        CommandOutcome.Failed(
+                            "Android did not accept the alarm deletion, so no alarms were removed.",
+                        )
+                    else -> CommandOutcome.Failed(
+                        "Android accepted ${result.deleted} of ${result.attempted} deletions. " +
+                            "Check the Clock app for the rest.",
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not delete FRIDAY alarms.", error)
+                CommandOutcome.Failed("FRIDAY could not delete the alarms. Nothing was reported as deleted.")
+            }
+            viewModel.completeAction(pending, outcome)
+        }
+    }
+
+    /** Deletes the single exact FRIDAY alarm, or explains why it cannot be matched. */
+    private fun cancelFridayAlarm(pending: PendingCommand, hour: Int, minute: Int) {
+        lifecycleScope.launch {
+            val outcome = try {
+                val manager = FridayAlarmManager(applicationContext, database.fridayAlarmDao())
+                val matches = withContext(Dispatchers.IO) { manager.findExact(hour, minute) }
+                val label = FridayAlarmManager.format(hour, minute)
+                when (matches.size) {
+                    0 -> CommandOutcome.Failed("I couldn't find a FRIDAY alarm set for $label.")
+                    1 -> {
+                        val deleted = withContext(Dispatchers.IO) {
+                            manager.deleteAlarm(this@MainActivity, matches.single())
+                        }
+                        if (deleted) {
+                            CommandOutcome.Completed("Android deleted your $label FRIDAY alarm.")
+                        } else {
+                            CommandOutcome.Failed(
+                                "Android could not delete the $label alarm. Open the Clock app to remove it.",
+                            )
+                        }
+                    }
+                    else -> CommandOutcome.Failed(
+                        "There are ${matches.size} FRIDAY alarms at $label. " +
+                            "Say “delete all my alarms” or remove the one you mean in the Clock app.",
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not delete a FRIDAY alarm.", error)
+                CommandOutcome.Failed("FRIDAY could not delete that alarm.")
+            }
+            viewModel.completeAction(pending, outcome)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val activity = this
@@ -209,6 +283,16 @@ class MainActivity : ComponentActivity() {
 
                 fun run(pending: PendingCommand) {
                     val command = pending.command
+                    // Alarm deletion needs an Activity (it launches Clock intents) and is
+                    // asynchronous, so it is handled before the synchronous executor path.
+                    if (command is AssistantCommand.DeleteAllFridayAlarms) {
+                        deleteAllFridayAlarms(pending)
+                        return
+                    }
+                    if (command is AssistantCommand.CancelFridayAlarm) {
+                        cancelFridayAlarm(pending, command.hour, command.minute)
+                        return
+                    }
                     val permission = commandProcessor.permissionFor(command)
                     if (permission != null && !commandProcessor.hasPermission(activity, command)) {
                         requestPermission(pending, permission)
@@ -251,7 +335,7 @@ class MainActivity : ComponentActivity() {
                                 confirmCommand = null
                                 viewModel.completeAction(
                                     pending,
-                                    CommandOutcome.Failed("Cancelled. Nothing was opened or sent."),
+                                    CommandOutcome.Failed("Cancelled. Nothing was changed."),
                                 )
                             }) { Text("Cancel") }
                         },
@@ -278,6 +362,8 @@ class MainActivity : ComponentActivity() {
         }
         checkForUpdates(manual = false)
         showPendingInstallResult()
+        handleReminderDeepLink(intent)
+        handleStartListeningIntent(intent)
     }
 
     override fun onStart() {
@@ -302,7 +388,36 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleReminderDeepLink(intent)
+        handleStartListeningIntent(intent)
         resumePendingVoiceCommand()
+    }
+
+    /**
+     * The home-screen widget asks FRIDAY to listen immediately.
+     *
+     * The permission check happens here, in the Activity, so a missing grant is reported instead
+     * of silently doing nothing. The microphone is started through the ViewModel, so this uses
+     * the same recognizer and the same command pipeline as the orb.
+     */
+    private fun handleStartListeningIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(FridayWidgetProvider.EXTRA_START_LISTENING, false) != true) return
+        intent.removeExtra(FridayWidgetProvider.EXTRA_START_LISTENING)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.addNotice("Allow microphone access to speak to FRIDAY from the shortcut.")
+            return
+        }
+        viewModel.startListening()
+    }
+
+    /** A tap on a reminder notification opens the Reminders screen instead of the home view. */
+    private fun handleReminderDeepLink(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_REMINDERS, false) == true) {
+            viewModel.requestOpenReminders()
+            intent.removeExtra(EXTRA_OPEN_REMINDERS)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -501,10 +616,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
+    companion object {
         const val TAG = "FridayMainActivity"
         const val INSTALL_PREFERENCES = "friday_pending_install"
         const val PENDING_INSTALL_VERSION = "version_code"
+
+        /** Set by a reminder-notification tap so the Reminders screen opens directly. */
+        const val EXTRA_OPEN_REMINDERS = "open_reminders"
     }
 }
 

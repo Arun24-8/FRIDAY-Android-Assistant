@@ -1,36 +1,25 @@
 package com.jarvis.assistant.reminder
 
-import android.content.Context
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.jarvis.assistant.data.local.ReminderEntity
-import java.util.concurrent.TimeUnit
 
+/**
+ * Minimal scheduling seam so [ReminderManager] can be unit-tested without Android.
+ *
+ * The production implementation is [AlarmManagerReminderScheduler]; a failure must be
+ * thrown so the manager can roll back and avoid claiming a reminder was set.
+ */
 internal interface ReminderScheduler {
+    /**
+     * Arms the reminder.
+     *
+     * @param replaceExisting true when an earlier arming of the same reminder must be
+     *   replaced rather than kept.
+     */
     suspend fun schedule(reminder: ReminderEntity, replaceExisting: Boolean)
+
+    /** Disarms the reminder identified by its schedule token. */
+    suspend fun cancel(reminder: ReminderEntity)
+
+    /** Disarms by id, used when only the id is known. */
     suspend fun cancel(reminderId: Long)
-}
-
-internal class WorkManagerReminderScheduler(context: Context) : ReminderScheduler {
-    private val workManager = WorkManager.getInstance(context.applicationContext)
-
-    override suspend fun schedule(reminder: ReminderEntity, replaceExisting: Boolean) {
-        val request = OneTimeWorkRequestBuilder<ReminderNotificationWorker>()
-            .setInputData(workDataOf(ReminderNotificationWorker.REMINDER_ID to reminder.id))
-            .setInitialDelay(
-                (reminder.scheduledAt - System.currentTimeMillis()).coerceAtLeast(0L),
-                TimeUnit.MILLISECONDS,
-            )
-            .build()
-        val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
-        workManager.enqueueUniqueWork(workName(reminder.id), policy, request).result.get()
-    }
-
-    override suspend fun cancel(reminderId: Long) {
-        workManager.cancelUniqueWork(workName(reminderId)).result.get()
-    }
-
-    private fun workName(reminderId: Long) = "friday_reminder_$reminderId"
 }

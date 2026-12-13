@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FRIDAY</string>
+    <string name="widget_friday_label">FRIDAY</string>
+    <string name="widget_friday_description">FRIDAY home-screen shortcut. Opens FRIDAY and starts listening.</string>
+    <string name="floating_shortcut_service_label">Floating FRIDAY shortcut</string>
+</resources>

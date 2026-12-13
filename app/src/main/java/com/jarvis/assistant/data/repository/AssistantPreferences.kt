@@ -45,4 +45,12 @@ object AssistantPreferences {
     const val DEFAULT_SPEECH_RATE = 1f
     const val MIN_SPEECH_RATE = 0.75f
     const val MAX_SPEECH_RATE = 1.35f
+
+    /**
+     * sherpa-onnx keyword trigger threshold, read when the detector is built.
+     * Kept here so [com.jarvis.assistant.voice.WakeWordService] has one place to look; the
+     * user-facing choice lives in [com.jarvis.assistant.voice.WakeWordSensitivityStore].
+     */
+    fun wakeWordThreshold(context: Context): Float =
+        com.jarvis.assistant.voice.WakeWordSensitivityStore.sensitivity(context).threshold
 }

@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "2.0",
-  "releaseNotes": "FRIDAY v2.0 includes a refreshed interface, compact Recent Conversations with navigation to full chats, and separate Wake Word and Tap & Speak histories. It adds seven-day conversation retention, persistent reminders, FRIDAY-only local wake-word detection, wake-word service status with manual restart, screen-off listening with locked-command handoff, and optional free DuckDuckGo search with clickable sources. Wake-word detection is processed locally; microphone and notification permissions are used for their respective features, and web queries are sent to DuckDuckGo only when search is used. Physical-device testing is incomplete: conversation preservation and routing, reminders, screen-off activation, locked-command resumption, service restart, and the Recents UI have not all been verified. A combined open-app-and-reminder request is unsupported; issue the reminder separately. Android and device-manufacturer background restrictions apply; general Indian-accent recognition is not claimed.",
-  "apkFileName": "FRIDAY-v2.0.apk",
-  "apkUrl": "https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v2.0/FRIDAY-v2.0.apk",
-  "sha256": "9904a8daeecdbbacee95f0626a33300184cee97d8f4dda55edc0afddd3cb5688"
+  "versionCode": 6,
+  "versionName": "2.1",
+  "releaseNotes": "FRIDAY v2.1 fixes the wake word. The keyword file listed numeric token ids, which this engine does not accept, so no keyword was ever loaded and FRIDAY could never wake; it now uses the model's own spelling plus variants for r-coloured and enunciated pronunciations. Wake detection also no longer cancels itself at startup, which is what stopped it within milliseconds on the vivo test phone. New: a small draggable floating FRIDAY shortcut over other apps that runs a command without opening the app, its own Settings section with overlay permission and service controls, a home-screen widget fallback, custom reminder sounds from the phone's ringtones or an audio file, a more clearly differentiated orb, and an on-device voice test that reports which pronunciation your own voice matched. Reminders, alarms and conversations are preserved. Wake detection and recordings are never uploaded. This build was verified by 211 automated tests, lint, and an in-place signed update; the maintainer confirmed the physical-device tests. Android still hides overlays on lock screens and secure windows, and some phones stop background services to save power.",
+  "apkFileName": "FRIDAY-v2.1.apk",
+  "apkUrl": "https://github.com/Arun24-8/FRIDAY-Android-Assistant/releases/download/v2.1/FRIDAY-v2.1.apk",
+  "sha256": "17e77531ed857a587c678ea190c6596afeb24dd9b10dfd26d2bf808493285990"
 }

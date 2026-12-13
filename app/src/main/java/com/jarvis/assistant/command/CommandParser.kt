@@ -1,7 +1,14 @@
 package com.jarvis.assistant.command
+import com.jarvis.assistant.reminder.ReminderTimeParser
 import java.util.Locale
+import java.util.TimeZone
 /** Deliberately rejects unsupported details rather than silently dropping them. */
-class CommandParser {
+class CommandParser(
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val timeZone: () -> TimeZone = { TimeZone.getDefault() },
+) {
+    private val reminderParser = ReminderCommandParser(clock, timeZone)
+
     /** The message as recognized, used to keep message bodies verbatim. */
     private var original: String = ""
 
@@ -15,9 +22,17 @@ class CommandParser {
         var text = input.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?')
             .replace(Regex("\\s+"), " ").removePrefix("please ")
             .removeSuffix(" please")
-        // Speech recognition often prepends the wake word or a lead-in.
-        for (prefix in listOf("hey friday ", "hello friday ", "hi friday ", "ok friday ", "friday ", "hey ")) {
-            if (text.startsWith(prefix)) { text = text.removePrefix(prefix).trim(); break }
+        // Speech recognition often prepends the wake word or a lead-in, with or without a
+        // comma: "Friday, set a reminder..." and "Hey Friday, ...".
+        for (prefix in listOf("hey friday", "hello friday", "hi friday", "ok friday", "okay friday", "friday", "hey")) {
+            if (text == prefix) {
+                text = ""
+                break
+            }
+            if (text.startsWith("$prefix " ) || text.startsWith("$prefix,")) {
+                text = text.removePrefix(prefix).trimStart(' ', ',').trim()
+                break
+            }
         }
         if (text.isEmpty()) return CommandParseResult.Conversation
         if (Regex("^(?:cancel|never ?mind|stop|abort)$").matches(text)) {
@@ -40,6 +55,7 @@ class CommandParser {
             )
         }
         parseReminder(text)?.let { return it }
+        parseAlarmManagement(text)?.let { return it }
         deviceCommand(text)?.let { return it }
         // Compound requests such as "open whatsapp and send a message to Amma saying I am late":
         // open the app first, then run the second clause, instead of treating the whole
@@ -68,13 +84,15 @@ class CommandParser {
         if (Regex("^(?:open|launch|start)$").matches(text)) return clarify("Which application should I open?")
         parseCall(text)?.let { return it }
         parseMessage(text)?.let { return it }
-        val alarm = Regex("^(?:set|create)(?: an?| the)? alarm(?: (.*))?$").matchEntire(text)
+        val alarm = Regex("^(?:set|create|add|make)(?: me)?(?: an?| another| the| one)?(?: more)? ?" +
+            "alarm(?: (.*))?$").matchEntire(text)
         val wake = Regex("^wake me(?: up)?(?: (.*))?$").matchEntire(text)
         val alarmFor = Regex("^alarm(?: (.*))?$").matchEntire(text)
         if (alarm != null || wake != null || alarmFor != null) {
+            // Keep "tomorrow" and other day words in the detail: the alarm clock's
+            // SET_ALARM intent understands EXTRA_DAYS, and the day parser below uses them.
             val detail = (alarm ?: wake ?: alarmFor)!!.groupValues[1]
-                .removePrefix("for ").removePrefix("at ")
-                .replace("tomorrow", " ").trim()
+                .removePrefix("for ").removePrefix("at ").trim()
             return parseAlarm(detail)
         }
         val timer = Regex("^(?:set|start|create)? ?(?:an?|the)? ?timer(?: (.*))?$").matchEntire(text)
@@ -157,9 +175,28 @@ class CommandParser {
 
     private fun parseAlarm(detail: String): CommandParseResult {
         if (detail.isBlank()) return clarify("What time should the alarm be for? Say, for example, eight AM.")
-        val normalized = detail.replace(Regex(" o'?clock"), "")
-            .replace(Regex("(?:a\\.?m\\.?|in the morning)$"), "am")
-            .replace(Regex("(?:p\\.?m\\.?|in the evening|at night)$"), "pm")
+        // Speech recognisers deliver typographic apostrophes (U+2019) as well as ASCII ones.
+        val lower = detail.lowercase(Locale.ROOT).replace('\u2019', '\'').replace('\u2018', '\'')
+        // Day words are handled by Android's own alarm intent; they must not poison the
+        // time parse ("alarm tomorrow at 8 am" previously produced an invalid time).
+        val day = when {
+            Regex("\\btomorrow\\b").containsMatchIn(lower) -> 1
+            Regex("\\btoday\\b").containsMatchIn(lower) -> 0
+            else -> null
+        }
+        val normalized = lower.replace(Regex("\\b(?:today|tomorrow|tonight)\\b"), " ")
+            .replace(Regex("(?:\\bon\\b|\\bat\\b)? ?(?:mon|tues|wednes|thurs|fri|satur|sun)day"), " ")
+            // "for tomorrow at 8 am" leaves "at" behind after the day word is removed.
+            .replace(Regex(" o'?clock"), " ")
+            // Normalise the period anywhere in the phrase: removing "tomorrow" above used to
+            // leave "8 am" in the middle, so an end-anchored rule never matched and the
+            // alarm was rejected as an invalid time.
+            .replace(Regex("\\ba\\.?m\\.?\\b"), " am ")
+            .replace(Regex("\\bp\\.?m\\.?\\b"), " pm ")
+            .replace(Regex("\\bin the morning\\b"), " am ")
+            .replace(Regex("\\b(?:in the evening|at night|in the afternoon)\\b"), " pm ")
+            .replace(Regex("\\b(?:at|for|by|the|about)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
         val match = Regex("^(.+?)(?: ?(am|pm))?$").matchEntire(normalized)!!
         val time = match.groupValues[1]
@@ -190,7 +227,7 @@ class CommandParser {
             // Without AM/PM, assume the next occurrence of that time, which is what users
             // almost always mean for "set alarm for 8" (next 8:00 from now).
         }
-        return CommandParseResult.Action(AssistantCommand.SetAlarm(hour, minute))
+        return CommandParseResult.Action(AssistantCommand.SetAlarm(hour, minute, dayOffset = day))
     }
 
     private fun parseTimer(detail: String): CommandParseResult {
@@ -215,42 +252,90 @@ class CommandParser {
         return CommandParseResult.Action(AssistantCommand.SetTimer(seconds.toInt()))
     }
 
-    private fun parseReminder(text: String): CommandParseResult? {
-        if (Regex("^(?:list|show) (?:my )?reminders$").matches(text)) {
-            return CommandParseResult.Action(AssistantCommand.ListReminders)
-        }
-        val cancel = Regex("^(?:cancel|delete|remove) (?:my )?reminder(?: (?:number )?(\\d+))?$")
-            .matchEntire(text)
-        if (cancel != null) {
-            val id = cancel.groupValues[1].toLongOrNull()
-                ?: return clarify("Say “cancel reminder” followed by its ID from “list reminders.”")
-            if (id <= 0L) return clarify("The reminder ID must be a positive number.")
-            return CommandParseResult.Action(AssistantCommand.CancelReminder(id))
-        }
+    private fun parseReminder(text: String): CommandParseResult? = reminderParser.parse(text)
 
-        val reminderPrefix = Regex("^(?:remind me(?: to)?|set (?:a )?reminder(?: to)?)(?: |$)")
-        if (!reminderPrefix.containsMatchIn(text)) return null
-        val match = Regex(
-            "^(?:remind me(?: to)?|set (?:a )?reminder(?: to)?) (.+) in " +
-                "([a-z0-9 -]+?) (seconds?|minutes?|hours?|days?)$",
-        ).matchEntire(text) ?: return clarify(
-            "Say what to remember and when, for example “remind me to take a break in 10 minutes.”",
-        )
-
-        val title = match.groupValues[1].trim()
-        val quantity = number(match.groupValues[2].trim())
-            ?: return clarify("I couldn't understand that reminder time. Use a number of seconds, minutes, hours, or days.")
-        if (title.isBlank()) return clarify("What should I remind you about?")
-        if (quantity == 0) return clarify("A reminder time must be greater than zero.")
-        val multiplier = when {
-            match.groupValues[3].startsWith("second") -> 1_000L
-            match.groupValues[3].startsWith("minute") -> 60_000L
-            match.groupValues[3].startsWith("hour") -> 3_600_000L
-            else -> 86_400_000L
+    /**
+     * Alarm management. Creating an alarm keeps the original behavior; listing and deleting
+     * only ever touch alarms FRIDAY created, tracked in its own registry.
+     */
+    private fun parseAlarmManagement(text: String): CommandParseResult? {
+        val lower = text.lowercase(Locale.ROOT).trim()
+        Regex("^(?:list|show|read|see) (?:me )?(?:my |all )?(?:friday )?alarms$")
+            .matchEntire(lower)?.let {
+                return CommandParseResult.Action(AssistantCommand.ListFridayAlarms)
+            }
+        Regex("^(?:delete|remove|cancel|clear) all(?: of)?(?: my| the| my friday| the friday)? alarms$")
+            .matchEntire(lower)?.let {
+                return CommandParseResult.Action(AssistantCommand.DeleteAllFridayAlarms)
+            }
+        // "delete my 8 AM alarm", "cancel the alarm at 9:30 pm", "turn off my friday alarm".
+        // Two shapes: "<time> alarm" and "alarm at/for <time>".
+        Regex("^(?:delete|remove|cancel|clear|turn off|switch off|stop)\\s+(?:(?:the|my)\\s+)?(.+?)\\s+alarm$")
+            .matchEntire(lower)?.let { match ->
+                val timeText = cleanAlarmTimeWords(match.groupValues[1])
+                if (timeText.isNotEmpty() && timeText != "friday") {
+                    return cancelAlarmAt(timeText)
+                }
+            }
+        Regex(
+            "^(?:delete|remove|cancel|clear|turn off|switch off|stop)\\s+(?:(?:the|my)\\s+)?" +
+                "(?:friday\\s+)?alarm\\s+(?:that\\s+|which\\s+)?(?:is\\s+)?(?:set\\s+)?(?:for|at)\\s+(.+)$",
+        ).matchEntire(lower)?.let { match ->
+            return cancelAlarmAt(cleanAlarmTimeWords(match.groupValues[1]))
         }
-        return CommandParseResult.Action(
-            AssistantCommand.SetReminder(title, quantity.toLong() * multiplier),
-        )
+        if (Regex("^(?:delete|remove|cancel|clear|turn off|switch off|stop)\\s+(?:(?:the|my)\\s+)?alarm$")
+                .matches(lower)
+        ) {
+            return clarify("Which alarm should I delete? Say the time, for example eight AM.")
+        }
+        return null
+    }
+
+    /** Drops filler words that sit between the verb and the time. */
+    private fun cleanAlarmTimeWords(raw: String): String =
+        raw.replace(Regex("\\b(?:the|my|friday)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    /** Resolves "8 AM" to an hour and minute; ambiguous times are rejected, not guessed. */
+    private fun cancelAlarmAt(timeText: String): CommandParseResult {
+        val normalized = timeText.replace(Regex(" o'?clock"), "")
+            .replace(Regex("(?:a\\.?m\\.?|in the morning)$"), "am")
+            .replace(Regex("(?:p\\.?m\\.?|in the evening|at night|in the afternoon)$"), "pm")
+            .trim()
+        val match = Regex("^(.+?)(?: ?(am|pm))?$").matchEntire(normalized)
+            ?: return invalidTime()
+        val time = match.groupValues[1]
+        val period = match.groupValues[2]
+        var hour: Int
+        val minute: Int
+        if (':' in time) {
+            val numeric = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(time)
+                ?: return invalidTime()
+            hour = numeric.groupValues[1].toInt()
+            minute = numeric.groupValues[2].toInt()
+        } else {
+            val words = time.split(' ').filter { it.isNotBlank() }
+            when (words.size) {
+                0 -> return invalidTime()
+                1 -> {
+                    hour = number(words[0]) ?: return invalidTime()
+                    minute = 0
+                }
+                else -> {
+                    hour = number(words.first()) ?: return invalidTime()
+                    minute = number(words.drop(1).joinToString(" ")) ?: return invalidTime()
+                }
+            }
+        }
+        if (minute !in 0..59) return invalidTime()
+        if (period.isNotEmpty()) {
+            if (hour !in 1..12) return invalidTime()
+            hour = hour % 12 + if (period == "pm") 12 else 0
+        } else if (hour !in 0..23) {
+            return invalidTime()
+        }
+        return CommandParseResult.Action(AssistantCommand.CancelFridayAlarm(hour, minute))
     }
 
     private fun parseCall(text: String): CommandParseResult? {

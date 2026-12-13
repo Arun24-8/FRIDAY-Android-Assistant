@@ -10,10 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
@@ -35,20 +32,18 @@ import com.jarvis.assistant.model.ConversationType
 import com.jarvis.assistant.model.MessageSender
 import com.jarvis.assistant.search.DuckDuckGoSearchClient
 import com.jarvis.assistant.search.WebSearchAnswerComposer
-import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
-import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
-import com.k2fsa.sherpa.onnx.OnlineModelConfig
-import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class WakeWordService : Service(),
     SpeechRecognitionController.Listener,
@@ -66,7 +61,9 @@ class WakeWordService : Service(),
         private const val SAMPLE_RATE = 16_000
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1_000L
         private const val WAKE_LOCK_REFRESH_MS = 5 * 60 * 1_000L
-        private const val ACCEPTED_WAKE_PHRASE = "FRIDAY"
+        private const val MICROPHONE_RETRY_MS = 250L
+        private const val MAX_CAPTURE_FAILURES = 3
+        private const val ACCEPTED_WAKE_PHRASE = WakeWordKeywords.TRIGGER
         private const val TAG = "JarvisWakeWord"
 
         fun start(context: Context) {
@@ -87,7 +84,6 @@ class WakeWordService : Service(),
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loopRequested = AtomicBoolean(false)
     private var keywordJob: Job? = null
-    @Volatile private var activeRecorder: AudioRecord? = null
     @Volatile private var keywordSpotter: KeywordSpotter? = null
     private var speechRecognition: SpeechRecognitionController? = null
     private var speechOutput: SpeechOutputController? = null
@@ -100,6 +96,10 @@ class WakeWordService : Service(),
     private var screenOffWakeLock: PowerManager.WakeLock? = null
     @Volatile private var stopping = false
 
+    /** Consecutive microphone read failures; re-opening the recorder resets it. */
+    private val captureHealthFailures = java.util.concurrent.atomic.AtomicInteger(0)
+    private var microphoneObserver: (() -> Unit)? = null
+
     override fun onCreate() {
         super.onCreate()
         val database = JarvisDatabaseFactory.create(applicationContext)
@@ -107,6 +107,28 @@ class WakeWordService : Service(),
         createNotificationChannel()
         speechOutput = SpeechOutputController(applicationContext, this).also {
             it.setSpeechRate(AssistantPreferences.speechRate(applicationContext))
+        }
+        // The floating shortcut takes the microphone away and gives it back. Watching the arbiter
+        // here is what makes both activation methods coexist: the loop exits when the shortcut
+        // starts, and this observer starts it again when the shortcut finishes. No polling from
+        // the UI, and no second AudioRecord anywhere.
+        microphoneObserver = MicrophoneArbiter.observe { status ->
+            if (stopping || !foregroundStarted) return@observe
+            val armed = WakeWordRuntime.state.value.mode == WakeWordMode.WAITING_FOR_WAKE_WORD
+            // Only a *different* owner may preempt this loop. When this service itself acquires
+            // the microphone, the status notification must not tear down the capture it just
+            // started - that self-preemption made detection stop within milliseconds.
+            val takenByOther = status.owner != Owner.NONE && status.owner != Owner.WAKE_WORD
+            if (takenByOther || (status.owner == Owner.NONE && status.wakeWordPaused)) {
+                if (keywordJob?.isActive == true) {
+                    Log.i(TAG, "Microphone taken by ${status.owner}; pausing wake-word capture.")
+                    loopRequested.set(false)
+                    keywordJob?.cancel()
+                }
+            } else if (status.owner == Owner.NONE && armed && keywordJob?.isActive != true) {
+                Log.i(TAG, "Microphone released; resuming wake-word capture.")
+                mainHandler.post { if (!stopping) startKeywordSpotting() }
+            }
         }
     }
 
@@ -159,68 +181,33 @@ class WakeWordService : Service(),
         updateNotification("Listening locally for ‘FRIDAY’")
         keywordJob = serviceScope.launch {
             var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
-            var recorder: AudioRecord? = null
+            val capture = MicrophoneCapture(applicationContext)
             var detectedWakeWord = false
             try {
-                val spotter = keywordSpotter ?: createKeywordSpotter().also {
+                // The microphone is a single device. If the floating shortcut (or foreground
+                // Tap & Speak) owns it, wait here instead of opening a second AudioRecord: two
+                // live captures make one of them return silence on Android.
+                while (!stopping && !MicrophoneArbiter.acquire(Owner.WAKE_WORD, "Wake-word detection")) {
+                    mainHandler.post {
+                        if (!stopping) {
+                            WakeWordRuntime.update(
+                                WakeWordMode.WAITING_FOR_WAKE_WORD,
+                                "Wake-word detection paused while FRIDAY is listening through the shortcut.",
+                            )
+                            updateNotification("Paused while FRIDAY listens through the shortcut")
+                        }
+                    }
+                    kotlinx.coroutines.delay(MICROPHONE_RETRY_MS)
+                }
+                if (stopping) return@launch
+
+                val spotter = keywordSpotter ?: WakeWordEngine.create(applicationContext).also {
                     keywordSpotter = it
-                    Log.i(TAG, "KeywordSpotter created: ${it.config}")
+                    Log.i(TAG, "KeywordSpotter created with ${WakeWordKeywords.VARIANT_COUNT} FRIDAY variants.")
                 }
                 stream = spotter.createStream()
-                Log.i(TAG, "Keyword stream created.")
-                val inputFormat = AudioFormat.Builder()
-                    .setSampleRate(SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .build()
-                val minBufferBytes = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                )
-                if (minBufferBytes <= 0) {
-                    throw IllegalStateException("This device could not initialize microphone audio.")
-                }
-                // MIC is the standard source for offline keyword spotting. VOICE_RECOGNITION
-                // routes through vendor DSP (Vivo/Oppo etc.) which can silence or heavily
-                // filter the stream for a plain AudioRecord, so keyword matching never fires.
-                val audioSource = MediaRecorder.AudioSource.MIC
-                if (ContextCompat.checkSelfPermission(
-                        this@WakeWordService,
-                        Manifest.permission.RECORD_AUDIO,
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    throw SecurityException("Microphone permission was revoked.")
-                }
-                var built: AudioRecord? = null
-                try {
-                    built = AudioRecord.Builder()
-                        .setAudioSource(audioSource)
-                        .setAudioFormat(inputFormat)
-                        .setBufferSizeInBytes(maxOf(minBufferBytes * 2, SAMPLE_RATE))
-                        .build()
-                } catch (permissionError: SecurityException) {
-                    throw permissionError
-                } catch (first: Exception) {
-                    Log.w(TAG, "MIC source failed (${first.message}); retrying with VOICE_RECOGNITION.")
-                    built = AudioRecord.Builder()
-                        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                        .setAudioFormat(inputFormat)
-                        .setBufferSizeInBytes(maxOf(minBufferBytes * 2, SAMPLE_RATE))
-                        .build()
-                }
-                recorder = built
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    throw IllegalStateException("This device could not initialize microphone audio.")
-                }
-                activeRecorder = recorder
-                Log.i(
-                    TAG,
-                    "AudioRecord initialized: source=$audioSource rate=$SAMPLE_RATE " +
-                        "minBufferBytes=$minBufferBytes",
-                )
-                recorder.startRecording()
-                Log.i(TAG, "AudioRecord recording started.")
+                capture.open()
+                Log.i(TAG, "Microphone open via ${capture.sourceDescription}; keyword stream created.")
                 mainHandler.post {
                     if (!stopping) {
                         WakeWordRuntime.update(
@@ -231,46 +218,47 @@ class WakeWordService : Service(),
                     }
                 }
 
-                val shortBuffer = ShortArray(SAMPLE_RATE / 10)
-                var rmsLogCounter = 0
+                var levelLogCounter = 0
                 while (loopRequested.get() && !stopping) {
-                    val count = recorder.read(shortBuffer, 0, shortBuffer.size)
-                    if (count == AudioRecord.ERROR_DEAD_OBJECT || count == AudioRecord.ERROR_INVALID_OPERATION) {
-                        throw IllegalStateException("Microphone capture stopped unexpectedly.")
-                    }
-                    if (count <= 0) continue
-                    val floatSamples = FloatArray(count) { shortBuffer[it] / 32768.0f }
-                    // Log audio level every ~2s so a dead/quiet microphone is visible in logcat.
-                    if (++rmsLogCounter % 20 == 0) {
-                        var sum = 0.0
-                        for (i in 0 until count) {
-                            val v = floatSamples[i].toDouble()
-                            sum += v * v
+                    val block = capture.read()
+                    if (block == null) {
+                        // A null read means the recorder died (often a vendor battery manager
+                        // killing the audio path). Re-open once rather than going silent forever.
+                        if (captureHealthFailures.incrementAndGet() > MAX_CAPTURE_FAILURES) {
+                            throw IllegalStateException("Microphone capture stopped unexpectedly.")
                         }
-                        val rms = kotlin.math.sqrt(sum / count)
-                        Log.i(TAG, "Mic RMS=%.5f samples=%d".format(rms, count))
+                        Log.w(TAG, "Microphone read failed; re-opening capture.")
+                        capture.close()
+                        MicrophoneArbiter.release(Owner.WAKE_WORD)
+                        if (!MicrophoneArbiter.acquire(Owner.WAKE_WORD, "Recovering capture")) {
+                            break
+                        }
+                        capture.open()
+                        continue
                     }
-                    stream.acceptWaveform(floatSamples, sampleRate = SAMPLE_RATE)
+                    captureHealthFailures.set(0)
+                    // Log an audio level every ~2 s so a quiet or dead microphone is visible.
+                    if (++levelLogCounter % 20 == 0) {
+                        Log.i(TAG, "Mic level=%.2f".format(block.level))
+                    }
+                    stream.acceptWaveform(block.samples, sampleRate = SAMPLE_RATE)
                     while (spotter.isReady(stream)) {
                         spotter.decode(stream)
                         val result = spotter.getResult(stream)
                         val keyword = result.keyword
                         if (keyword.isNotBlank()) {
-                            // Keep the decoder tokens in logs for device-specific diagnostics.
-                            val tokens = result.tokens
-                            Log.i(
-                                TAG,
-                                "KeywordSpotter result: '$keyword' tokens=${tokens.joinToString(" ")}",
-                            )
-                            val phrase = normalizeKeyword(keyword)
-                            if (phrase == ACCEPTED_WAKE_PHRASE) {
+                            // Only the variant label is logged; no audio and no other speech.
+                            if (WakeWordKeywords.isAccepted(keyword)) {
                                 Log.i(
                                     TAG,
-                                    "Wake word detected! phrase='$phrase' tokens='${tokens.joinToString(" ")}'",
+                                    "Wake word detected: variant='${WakeWordKeywords.displayName(keyword)}' " +
+                                        "at ${result.timestamps.lastOrNull() ?: 0f}s",
                                 )
                                 detectedWakeWord = true
                                 loopRequested.set(false)
                                 break
+                            } else {
+                                Log.i(TAG, "Ignored a keyword result that is not the FRIDAY phrase.")
                             }
                         }
                     }
@@ -286,13 +274,10 @@ class WakeWordService : Service(),
             } finally {
                 Log.i(TAG, "Releasing microphone and keyword stream (finally).")
                 loopRequested.set(false)
-                if (recorder != null) {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        runCatching { recorder.stop() }
-                    }
-                    recorder.release()
-                }
-                if (activeRecorder === recorder) activeRecorder = null
+                capture.close()
+                // Releasing the arbiter is what lets the floating shortcut take over, and what
+                // lets this loop start again when the shortcut finishes.
+                MicrophoneArbiter.release(Owner.WAKE_WORD)
                 stream?.release()
             }
             if (detectedWakeWord && !stopping) {
@@ -301,50 +286,12 @@ class WakeWordService : Service(),
         }
     }
 
-    private fun createKeywordSpotter(): KeywordSpotter {
-        val modelDirectory = "kws"
-        val modelConfig = OnlineModelConfig(
-            transducer = OnlineTransducerModelConfig(
-                encoder = "$modelDirectory/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                decoder = "$modelDirectory/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                joiner = "$modelDirectory/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-            ),
-            tokens = "$modelDirectory/tokens.txt",
-            numThreads = 2,
-            provider = "cpu",
-            modelType = "zipformer2",
-        )
-        return KeywordSpotter(
-            assetManager = assets,
-            config = KeywordSpotterConfig(
-                featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-                modelConfig = modelConfig,
-                keywordsFile = "$modelDirectory/keywords.txt",
-                maxActivePaths = 4,
-                // Keep sherpa-onnx's configured keyword score unchanged.
-                keywordsScore = 1.5f,
-                // Keep the configured threshold; recognition needs device/audio validation.
-                keywordsThreshold = 0.25f,
-                numTrailingBlanks = 1,
-            ),
-        )
-    }
-
-    /** Strips the keyword marker and word-boundary token from Sherpa's single configured phrase. */
-    private fun normalizeKeyword(raw: String): String {
-        return raw.trim()
-            .replace("\u2581", "")
-            .replaceFirst('@', ' ')
-            .replace(Regex("[^A-Za-z0-9 ]"), " ")
-            .trim()
-            .replace(Regex("\\s+"), " ")
-            .replace(" ", "_")
-            .uppercase()
-    }
-
     private fun onWakeWordDetected() {
         if (stopping) return
         Log.i(TAG, "Transition: WAITING_FOR_WAKE_WORD -> COMMAND_LISTENING (cue spoken).")
+        // Android's SpeechRecognizer will open the microphone itself, so FRIDAY must let go of
+        // whatever it holds first; otherwise both captures fight and one returns silence.
+        MicrophoneArbiter.release(Owner.WAKE_WORD)
         WakeWordRuntime.update(WakeWordMode.COMMAND_LISTENING, "FRIDAY heard you.")
         updateNotification("FRIDAY activated — listening for your command")
         speechPurpose = SpeechPurpose.LISTENING_CUE
@@ -670,7 +617,6 @@ class WakeWordService : Service(),
         stopping = true
         AssistantPreferences.setWakeWordRequested(this, false)
         loopRequested.set(false)
-        runCatching { activeRecorder?.stop() }
         keywordJob?.cancel()
         speechRecognition?.stop()
         speechRecognition?.destroy()
@@ -678,6 +624,9 @@ class WakeWordService : Service(),
         speechPurpose = SpeechPurpose.NONE
         speechOutput?.stop()
         releaseScreenOffWakeLock()
+        MicrophoneArbiter.release(Owner.WAKE_WORD)
+        microphoneObserver?.invoke()
+        microphoneObserver = null
         if (foregroundStarted) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             foregroundStarted = false
@@ -689,12 +638,14 @@ class WakeWordService : Service(),
     private fun failAndStop(message: String) {
         stopping = true
         loopRequested.set(false)
-        runCatching { activeRecorder?.stop() }
         keywordJob?.cancel()
         speechRecognition?.destroy()
         speechRecognition = null
         speechOutput?.stop()
         releaseScreenOffWakeLock()
+        MicrophoneArbiter.release(Owner.WAKE_WORD)
+        microphoneObserver?.invoke()
+        microphoneObserver = null
         WakeWordRuntime.update(WakeWordMode.ERROR, message)
         if (foregroundStarted) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -757,10 +708,12 @@ class WakeWordService : Service(),
         stopping = true
         loopRequested.set(false)
         releaseScreenOffWakeLock()
-        runCatching { activeRecorder?.stop() }
         keywordJob?.cancel()
         speechRecognition?.destroy()
         speechOutput?.shutdown()
+        microphoneObserver?.invoke()
+        microphoneObserver = null
+        MicrophoneArbiter.release(Owner.WAKE_WORD)
         val runningJob = keywordJob
         runningJob?.invokeOnCompletion {
             runCatching { keywordSpotter?.release() }

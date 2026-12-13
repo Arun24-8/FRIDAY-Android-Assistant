@@ -211,7 +211,7 @@ class CommandParserTest {
 
     @Test
     fun `incomplete reminder asks for a time instead of becoming a conversation`() {
-        assertTrue(clarification("remind me to drink water").contains("when"))
+        assertTrue(clarification("remind me to drink water").contains("when", ignoreCase = true))
     }
 
     @Test

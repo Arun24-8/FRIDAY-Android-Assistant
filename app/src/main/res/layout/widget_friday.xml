@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  One small FRIDAY symbol on the home screen: the fallback path for users who do not want to
+  grant the overlay permission. It opens FRIDAY and starts listening, so the command pipeline is
+  the same one the floating shortcut and Tap & Speak use.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="6dp">
+
+    <ImageView
+        android:id="@+id/widget_friday_symbol"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:contentDescription="@string/widget_friday_description"
+        android:src="@drawable/ic_friday_symbol" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="@string/widget_friday_label"
+        android:textColor="#DCE8F5"
+        android:textSize="9sp"
+        android:letterSpacing="0.12" />
+</LinearLayout>

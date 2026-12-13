@@ -4,8 +4,29 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SHORT_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!--
+      Floating FRIDAY shortcut.
+      SYSTEM_ALERT_WINDOW is the only way an app may draw above other apps. It is special:
+      the user grants it from Android Settings, never from an in-app dialog, and FRIDAY asks for
+      it only when the user turns the floating shortcut on. It is not used for anything else.
+      FOREGROUND_SERVICE_SPECIAL_USE keeps the overlay service alive; Play requires a declared
+      subtype, so one is provided below.
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!--
+      Reminder alarms.
+      SCHEDULE_EXACT_ALARM is granted by default on Android 12 and can be revoked by the user;
+      when it is not granted FRIDAY falls back to an inexact alarm and says delivery may be
+      delayed. SCHEDULE_EXACT_ALARM is the narrow permission (not USE_EXACT_ALARM), because a
+      reminder app is not a calendar/alarm-clock app that may hold exact alarms unconditionally.
+      RECEIVE_BOOT_COMPLETED re-arms reminders after a restart: Android clears all alarms on reboot.
+    -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -63,6 +84,62 @@
             android:name=".voice.WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!--
+          Floating shortcut. specialUse is declared with an explicit subtype because Android 14+
+          rejects a foreground service with no type, and microphone is added at runtime only
+          while the shortcut is actually listening.
+        -->
+        <service
+            android:name=".overlay.FloatingShortcutService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled floating shortcut that opens a brief voice command session." />
+        </service>
+        <!-- Re-shows the shortcut after a restart if the user left it enabled. -->
+        <receiver
+            android:name=".overlay.FloatingShortcutBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!--
+          Home-screen fallback for the floating shortcut.
+          It needs no extra permission, so it works when the overlay permission is refused or
+          unavailable. Tapping it opens FRIDAY and starts listening through the same pipeline.
+        -->
+        <receiver
+            android:name=".overlay.FridayWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_friday_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/friday_widget_info" />
+        </receiver>
+        <!-- Rings, speaks and notifies for a due reminder; started from ReminderAlertReceiver. -->
+        <service
+            android:name=".reminder.ReminderAlertService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <receiver
+            android:name=".reminder.ReminderAlertReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".reminder.ReminderBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

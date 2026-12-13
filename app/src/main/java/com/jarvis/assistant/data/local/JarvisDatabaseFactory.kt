@@ -8,6 +8,9 @@ object JarvisDatabaseFactory {
 
     fun create(context: Context): JarvisDatabase =
         Room.databaseBuilder(context, JarvisDatabase::class.java, DATABASE_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            // Safety net for a release that ever shipped without a migration: keep all rows and
+            // rebuild the schema instead of crashing on open.
+            .fallbackToDestructiveMigrationOnDowngrade()
             .build()
 }

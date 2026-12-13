@@ -45,6 +45,12 @@ class CommandProcessor(private val responseProvider: LocalResponseProvider) {
     /** Actions that must be confirmed before they touch another person's device. */
     fun needsConfirmation(command: AssistantCommand): Boolean = when (command) {
         is AssistantCommand.MessageContact -> true
+        // Deleting every alarm FRIDAY created is destructive and must be confirmed.
+        AssistantCommand.DeleteAllFridayAlarms -> true
+        // Deleting one FRIDAY alarm is confirmed too: the Clock app matches by time only, so
+        // the user should agree to the exact alarm before it is dismissed.
+        is AssistantCommand.CancelFridayAlarm -> true
+        // Never let a phone-level operation delete alarms FRIDAY did not create.
         else -> false
     }
 
@@ -52,7 +58,17 @@ class CommandProcessor(private val responseProvider: LocalResponseProvider) {
         is AssistantCommand.MessageContact ->
             if (command.body.isBlank()) "Open Messages for ${command.name}?"
             else "Open Messages to ${command.name} saying \"${command.body}\"?"
+        AssistantCommand.DeleteAllFridayAlarms ->
+            "Delete all alarms FRIDAY created? Alarms you or other apps created are not touched."
+        is AssistantCommand.CancelFridayAlarm ->
+            "Ask Android to delete your ${formatAlarmTime(command.hour, command.minute)} FRIDAY alarm?"
         else -> "Continue?"
+    }
+
+    private fun formatAlarmTime(hour: Int, minute: Int): String {
+        val suffix = if (hour < 12) "AM" else "PM"
+        val display = when (val h = hour % 12) { 0 -> 12; else -> h }
+        return java.lang.String.format(java.util.Locale.ROOT, "%d:%02d %s", display, minute, suffix)
     }
 
     fun hasPermission(activity: ComponentActivity, command: AssistantCommand): Boolean =

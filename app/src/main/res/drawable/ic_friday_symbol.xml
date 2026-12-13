@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The FRIDAY symbol: a lit lens ring with a bright core and two short stems. Vector, so it stays
+  crisp at 56 dp on the floating shortcut and the widget, and needs no raster asset.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp"
+    android:height="56dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+
+    <!-- Glass disc -->
+    <path
+        android:pathData="M28,28m-25,0a25,25 0,1 1,50 0a25,25 0,1 1,-50 0"
+        android:fillColor="#0A1524"
+        android:strokeColor="#2E86FF"
+        android:strokeWidth="1.6"
+        android:strokeAlpha="0.85" />
+
+    <!-- Inner rim glow -->
+    <path
+        android:pathData="M28,28m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0"
+        android:fillColor="#00000000"
+        android:strokeColor="#6BF0FF"
+        android:strokeWidth="1.1"
+        android:strokeAlpha="0.45" />
+
+    <!-- Lens ring -->
+    <path
+        android:pathData="M28,28m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0"
+        android:fillColor="#00000000"
+        android:strokeColor="#EAFDFF"
+        android:strokeWidth="3.2" />
+
+    <!-- Bright core -->
+    <path
+        android:pathData="M28,28m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0"
+        android:fillColor="#6BF0FF" />
+
+    <!-- Stems -->
+    <path
+        android:pathData="M28,7 L28,15"
+        android:strokeColor="#EAFDFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M28,41 L28,49"
+        android:strokeColor="#EAFDFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+</vector>

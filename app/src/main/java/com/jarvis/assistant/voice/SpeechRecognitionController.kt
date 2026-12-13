@@ -18,6 +18,9 @@ class SpeechRecognitionController(
         fun onListeningStarted()
         fun onFinalResult(text: String)
         fun onFailure(message: String)
+
+        /** Microphone level in dB while listening, for live UI feedback. */
+        fun onInputLevel(rmsdB: Float) = Unit
     }
 
     private val appContext = context.applicationContext
@@ -93,7 +96,7 @@ class SpeechRecognitionController(
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) = listener.onListeningStarted()
         override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) = listener.onInputLevel(rmsdB)
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
 

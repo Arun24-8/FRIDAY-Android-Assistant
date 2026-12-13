@@ -39,7 +39,9 @@ class ReminderManagerTest {
             assertEquals(1L, reminder.id)
             assertEquals(61_000L, reminder.scheduledAt)
             assertEquals(listOf(1L), scheduler.scheduledIds)
-            assertEquals(listOf(reminder), manager.pendingReminders())
+            // The stored row is the armed row; scheduleToken is assigned on creation.
+            assertEquals(listOf(reminder.id), manager.pendingReminders().map { it.id })
+            assertTrue("a stable schedule token must be assigned", reminder.scheduleToken > 0L)
         } finally {
             database.close()
         }
@@ -107,6 +109,10 @@ class ReminderManagerTest {
         override suspend fun schedule(reminder: ReminderEntity, replaceExisting: Boolean) {
             if (failScheduling) throw IOException("test scheduler failure")
             scheduledIds += reminder.id
+        }
+
+        override suspend fun cancel(reminder: ReminderEntity) {
+            cancelledIds += reminder.id
         }
 
         override suspend fun cancel(reminderId: Long) {

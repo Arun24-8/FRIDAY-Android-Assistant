@@ -27,7 +27,7 @@ class JarvisPhraseWalkthroughTest {
             "How are you",
         )
         phrases.forEach { println("$it  =>  ${describe(it)}") }
-        assertEquals("ACTION SetAlarm(hour=8, minute=0)", describe("Set alarm for 8 AM"))
+        assertEquals("ACTION SetAlarm(hour=8, minute=0, dayOffset=null)", describe("Set alarm for 8 AM"))
         assertTrue(describe("Call Amma").startsWith("ACTION CallContact"))
     }
 }

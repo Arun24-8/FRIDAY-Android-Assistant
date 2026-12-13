@@ -1,0 +1,18 @@
+# Line endings.
+#
+# The wake-word assets are read by a native library that compares bytes, not text: a CR appended
+# to a token name makes `tokens.txt` unmatchable, and a CR at the end of a keyword line makes that
+# keyword unparseable. Git must therefore never rewrite them.
+#
+# `-text` disables *all* end-of-line conversion, which is stronger than `eol=lf`: it also stops
+# Git from normalising the file on commit, so the UTF-8 `▁` bytes (E2 96 81) and the LF endings
+# survive any `core.autocrlf` setting on any machine.
+app/src/main/assets/kws/** -text
+
+# Kotlin, Gradle and XML are ordinary text and may use the platform default.
+*.kt text
+*.kts text
+*.xml text
+*.md text
+*.py text
+*.json text

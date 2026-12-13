@@ -1,4 +1,4 @@
-package com.jarvis.assistant.ui.screens
+﻿package com.jarvis.assistant.ui.screens
 
 import android.Manifest
 import android.content.ActivityNotFoundException
@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -64,6 +66,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +86,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.jarvis.assistant.data.local.ReminderStatus
 import com.jarvis.assistant.model.ConversationType
+import com.jarvis.assistant.reminder.ReminderAlarmScheduler
+import com.jarvis.assistant.reminder.ReminderManager
+import com.jarvis.assistant.settings.ringtonePickerIntent
+import com.jarvis.assistant.settings.soundFilePickerIntent
+import com.jarvis.assistant.ui.components.FridayOrb
+import com.jarvis.assistant.ui.components.toOrbState
 import com.jarvis.assistant.model.RecentConversation
 import com.jarvis.assistant.ui.theme.Blue
 import com.jarvis.assistant.ui.theme.Cyan
@@ -93,6 +103,7 @@ import com.jarvis.assistant.ui.theme.Panel
 import com.jarvis.assistant.ui.viewmodel.AssistantStatus
 import com.jarvis.assistant.ui.viewmodel.JarvisViewModel
 import com.jarvis.assistant.voice.WakeWordMode
+import com.jarvis.assistant.voice.WakeWordSensitivity
 import com.jarvis.assistant.voice.WakeWordUiState
 import java.util.Locale
 
@@ -106,13 +117,76 @@ fun HomeScreen(
     val messages by viewModel.messages.collectAsState()
     val status by viewModel.status.collectAsState()
     val notice by viewModel.notice.collectAsState()
+    val inputLevel by viewModel.inputLevel.collectAsState()
     val wakeWordState by viewModel.wakeWordState.collectAsState()
     val wakeWordRequested by viewModel.wakeWordRequested.collectAsState()
     val webSearchEnabled by viewModel.webSearchEnabled.collectAsState()
     val speechRate by viewModel.speechRate.collectAsState()
+    val voiceCheckEnabled by viewModel.voiceCheckEnabled.collectAsState()
+    val voiceProfileExists by viewModel.voiceProfileExists.collectAsState()
+    val wakeWordSensitivity by viewModel.wakeWordSensitivity.collectAsState()
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    val floatingShortcut by viewModel.floatingShortcut.collectAsState()
+    val reminderSound by viewModel.reminderSound.collectAsState()
+    val voiceTest by viewModel.voiceTest.collectAsState()
+
+    // The system ringtone picker, and the document picker for an audio file. Both are
+    // user-initiated, so nothing is downloaded or read without a tap.
+    val ringtonePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val uri = result.data?.getParcelableExtra<android.net.Uri>(
+                android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI,
+            )
+            if (uri != null) viewModel.setReminderSound(uri)
+        }
+    }
+    val soundFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+            // Persist the read grant so the copy still works if the process is recreated.
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val name = result.data?.getStringExtra("android.provider.extra.TITLE")
+                ?: android.provider.DocumentsContract.getDocumentId(uri)
+            viewModel.importReminderSound(uri, name)
+        }
+    }
     var showHistory by remember { mutableStateOf(false) }
+    var showReminders by remember { mutableStateOf(false) }
+    // The floating shortcut can activate while the app is open. The orb must reflect it, so the
+    // app never shows a calm idle sphere while the microphone is actually open.
+    val shortcutState by com.jarvis.assistant.voice.ShortcutRuntime.state.collectAsState()
+    val effectiveStatus = when (shortcutState.mode) {
+        com.jarvis.assistant.voice.ShortcutMode.LISTENING -> AssistantStatus.LISTENING
+        com.jarvis.assistant.voice.ShortcutMode.PROCESSING -> AssistantStatus.PROCESSING
+        com.jarvis.assistant.voice.ShortcutMode.SPEAKING -> AssistantStatus.SPEAKING
+        com.jarvis.assistant.voice.ShortcutMode.IDLE,
+        com.jarvis.assistant.voice.ShortcutMode.HIDDEN -> status
+    }
+    val effectiveLevel = if (shortcutState.mode == com.jarvis.assistant.voice.ShortcutMode.LISTENING) {
+        shortcutState.level
+    } else {
+        inputLevel
+    }
+    // Every time Settings becomes visible, re-read permission and service state, so returning
+    // from Android's overlay screen shows the result immediately.
+    LaunchedEffect(showSettings) {
+        if (showSettings) viewModel.refreshSettingsState()
+    }
+    // A reminder-notification tap asks for this screen directly.
+    val openRemindersRequest by viewModel.openRemindersRequest.collectAsState()
+    LaunchedEffect(openRemindersRequest) {
+        if (openRemindersRequest > 0) showReminders = true
+    }
     var historyType by remember { mutableStateOf(ConversationType.TAP_AND_SPEAK) }
     var selectedHistorySessionId by remember { mutableStateOf<Long?>(null) }
     val tapAndSpeakConversations by viewModel.tapAndSpeakConversations.collectAsState()
@@ -128,6 +202,15 @@ fun HomeScreen(
         } else {
             viewModel.addNotice("Microphone permission was denied. Allow it in app settings to use voice input.")
         }
+    }
+
+    val reminderManager by remember { mutableStateOf(ReminderManagerHolder.manager(context)) }
+    val reminders by reminderManager.observeAll().collectAsState(initial = emptyList())
+    val exactAlarmsAllowed = remember(reminders, showReminders) {
+        !ReminderAlarmScheduler(context).needsExactAlarmPermission()
+    }
+    val notificationsAllowed = remember(showReminders) {
+        ReminderManager.notificationsEnabled(context)
     }
 
     val backgroundListeningPermissions = rememberLauncherForActivityResult(
@@ -172,7 +255,7 @@ fun HomeScreen(
         try {
             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         } catch (_: ActivityNotFoundException) {
-            viewModel.addNotice("Open Android Settings → Apps → FRIDAY → Battery to allow background activity.")
+            viewModel.addNotice("Open Android Settings â†’ Apps â†’ FRIDAY â†’ Battery to allow background activity.")
         }
     }
 
@@ -205,8 +288,9 @@ fun HomeScreen(
         )
     }
 
-    BackHandler(enabled = showSettings || showHistory) {
+    BackHandler(enabled = showSettings || showHistory || showReminders) {
         when {
+            showReminders -> showReminders = false
             showSettings -> showSettings = false
             selectedHistorySessionId != null -> {
                 selectedHistorySessionId = null
@@ -222,15 +306,49 @@ fun HomeScreen(
             wakeWordRequested = wakeWordRequested,
             webSearchEnabled = webSearchEnabled,
             speechRate = speechRate,
+            voiceCheckEnabled = voiceCheckEnabled,
+            voiceProfileExists = voiceProfileExists,
+            sensitivity = wakeWordSensitivity,
             onBack = { showSettings = false },
             onWakeWordToggle = ::toggleWakeWord,
             onBatterySettings = ::openBatterySettings,
             onSearchToggle = viewModel::setWebSearchEnabled,
             onSpeechRateChange = viewModel::setSpeechRate,
+            onVoiceCheckToggle = viewModel::setVoiceCheckEnabled,
+            onSensitivityChange = viewModel::setWakeWordSensitivity,
             onCheckUpdates = {
                 showSettings = false
                 onCheckUpdates()
             },
+            floatingShortcut = floatingShortcut,
+            reminderSound = reminderSound,
+            voiceTest = voiceTest,
+            onEnableFloatingShortcut = viewModel::enableFloatingShortcut,
+            onDisableFloatingShortcut = viewModel::disableFloatingShortcut,
+            onOpenOverlaySettings = viewModel::openOverlayPermissionSettings,
+            onRestartFloatingShortcut = viewModel::restartFloatingShortcut,
+            onStopFloatingShortcut = viewModel::stopFloatingShortcutService,
+            onPickSystemRingtone = {
+                runCatching { ringtonePicker.launch(ringtonePickerIntent(context)) }
+                    .onFailure {
+                        viewModel.addNotice("This phone has no ringtone picker. Use \u201CAudio file\u201D instead.")
+                    }
+            },
+            onPickSoundFile = {
+                runCatching { soundFilePicker.launch(soundFilePickerIntent()) }
+                    .onFailure {
+                        viewModel.addNotice("This phone has no file picker available.")
+                    }
+            },
+            onPreviewReminderSound = {
+                if (reminderSound.previewing) {
+                    viewModel.stopReminderSoundPreview()
+                } else {
+                    viewModel.previewReminderSound()
+                }
+            },
+            onResetReminderSound = viewModel::resetReminderSound,
+            onStartVoiceTest = viewModel::startVoiceTest,
         )
     } else if (showHistory) {
         ConversationHistoryScreen(
@@ -268,16 +386,64 @@ fun HomeScreen(
             },
             onDeleteAll = { viewModel.clearHistory(historyType) },
         )
+    } else if (showReminders) {
+        ReminderScreen(
+            reminders = reminders,
+            exactAlarmsAllowed = exactAlarmsAllowed,
+            notificationsAllowed = notificationsAllowed,
+            onBack = { showReminders = false },
+            onAdd = { title, scheduledAt ->
+                viewModel.createReminder(title, scheduledAt)
+            },
+            onEdit = { id, title, scheduledAt ->
+                viewModel.editReminder(id, title, scheduledAt)
+            },
+            onCancel = { reminder -> viewModel.cancelReminder(reminder.id) },
+            onComplete = { reminder -> viewModel.completeReminder(reminder.id) },
+            onDelete = { reminder -> viewModel.deleteReminder(reminder.id) },
+            onRefresh = { viewModel.reconcileReminders() },
+            onOpenExactAlarmSettings = {
+                val intent = exactAlarmSettingsIntent(context.packageName)
+                if (intent != null) {
+                    runCatching { context.startActivity(intent) }
+                        .onFailure {
+                            viewModel.addNotice(
+                                "Open Android Settings â†’ Apps â†’ FRIDAY â†’ Alarms & reminders to allow exact alarms.",
+                            )
+                        }
+                } else {
+                    viewModel.addNotice("This Android version allows exact alarms without a special setting.")
+                }
+            },
+            onOpenNotificationSettings = {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                runCatching { context.startActivity(intent) }.onFailure {
+                    viewModel.addNotice("Open Android Settings â†’ Apps â†’ FRIDAY â†’ Notifications.")
+                }
+            },
+            reminderSoundName = reminderSound.currentName,
+            onPickReminderSound = {
+                runCatching {
+                    ringtonePicker.launch(ringtonePickerIntent(context))
+                }.onFailure {
+                    viewModel.addNotice("This phone has no ringtone picker. Choose a sound in Settings instead.")
+                }
+            },
+        )
     } else {
         HomeDashboard(
             hasCurrentMessages = messages.isNotEmpty(),
             recentConversations = recentConversations,
-            status = status,
+            status = effectiveStatus,
+            inputLevel = effectiveLevel,
             notice = notice,
             wakeWordState = wakeWordState,
             wakeWordRequested = wakeWordRequested,
             webSearchEnabled = webSearchEnabled,
+            upcomingReminderCount = reminders.count { it.status == ReminderStatus.PENDING },
             onSettings = { showSettings = true },
+            onReminders = { showReminders = true },
             onHistory = {
                 historyType = ConversationType.TAP_AND_SPEAK
                 showHistory = true
@@ -313,11 +479,14 @@ private fun HomeDashboard(
     hasCurrentMessages: Boolean,
     recentConversations: List<RecentConversation>,
     status: AssistantStatus,
+    inputLevel: Float,
     notice: String?,
     wakeWordState: WakeWordUiState,
     wakeWordRequested: Boolean,
     webSearchEnabled: Boolean,
+    upcomingReminderCount: Int,
     onSettings: () -> Unit,
+    onReminders: () -> Unit,
     onHistory: () -> Unit,
     onOpenRecentConversation: (RecentConversation) -> Unit,
     onStartNewConversation: () -> Unit,
@@ -363,30 +532,38 @@ private fun HomeDashboard(
                 onSettings = onSettings,
             )
             Spacer(Modifier.height(5.dp))
-            FridayVoiceOrb(status, onMicrophone)
+            FridayOrb(
+                state = status.toOrbState(),
+                level = if (status == AssistantStatus.SPEAKING) inputLevel.coerceAtLeast(0.35f) else inputLevel,
+                diameter = 236.dp,
+                onClick = onMicrophone,
+            )
+            // Greeting and heading follow the reference composition: a soft, small "Hello" and
+            // a large two-line question centred beneath the orb.
             Text(
-                "HELLO THERE",
-                color = Cyan,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 3.sp,
+                "Hello",
+                color = Color(0xFFB9CBE6),
+                fontSize = 13.sp,
+                letterSpacing = 0.5.sp,
+                textAlign = TextAlign.Center,
             )
             Text(
                 "How can I help you today?",
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 color = Color.White,
-                fontSize = 25.sp,
+                fontSize = 27.sp,
+                lineHeight = 33.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
             )
             Text(
                 when (status) {
                     AssistantStatus.READY -> "Tap the orb or ask anything below."
-                    AssistantStatus.LISTENING -> "I'm listening."
+                    AssistantStatus.LISTENING -> "Listening… speak now."
                     AssistantStatus.PROCESSING -> "FRIDAY is thinking…"
                     AssistantStatus.SPEAKING -> "FRIDAY is speaking."
                 },
-                color = Muted,
+                color = if (status == AssistantStatus.LISTENING) Color(0xFFE7B6FF) else Muted,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
             )
@@ -408,6 +585,14 @@ private fun HomeDashboard(
                 }
             }
 
+            // Tap & Speak actions. The Reminders button opens the management screen; the
+            // list itself is kept off this screen on purpose.
+            TapAndSpeakActions(
+                upcomingReminderCount = upcomingReminderCount,
+                onReminders = onReminders,
+                onHistory = onHistory,
+            )
+
             notice?.let { message ->
                 Text(
                     message,
@@ -428,6 +613,8 @@ private fun HomeDashboard(
                 onValueChange = { draft = it },
                 onMicrophone = onMicrophone,
                 onSubmit = ::submitDraft,
+                level = inputLevel,
+                listening = status == AssistantStatus.LISTENING,
             )
             WakeWordStatusLine(wakeWordState, wakeWordRequested)
             Text(
@@ -600,76 +787,69 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun FridayVoiceOrb(status: AssistantStatus, onClick: () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "friday-orb")
-    val pulse by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (status == AssistantStatus.LISTENING || status == AssistantStatus.SPEAKING) 1.07f else 1.025f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (status == AssistantStatus.LISTENING) 700 else 1_800),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "friday-orb-pulse",
-    )
-
-    Box(
-        modifier = Modifier
-            .size(214.dp)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+private fun TapAndSpeakActions(
+    upcomingReminderCount: Int,
+    onReminders: () -> Unit,
+    onHistory: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(205.dp)
-                .scale(pulse)
-                .border(1.dp, Cyan.copy(alpha = 0.24f), CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .size(177.dp)
-                .border(1.dp, Blue.copy(alpha = 0.52f), CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .size(143.dp)
-                .shadow(30.dp, CircleShape, ambientColor = Cyan.copy(alpha = 0.6f))
+                .weight(1f)
+                .heightIn(min = 44.dp)
                 .background(
-                    Brush.radialGradient(
-                        listOf(Color(0xFF60E8FF), Color(0xFF167CF2), Color(0xFF24144D)),
+                    Brush.horizontalGradient(
+                        listOf(Blue.copy(alpha = 0.30f), Cyan.copy(alpha = 0.14f)),
                     ),
-                    CircleShape,
+                    RoundedCornerShape(22.dp),
                 )
-                .border(1.dp, Color(0xFF9AF3FF).copy(alpha = 0.75f), CircleShape),
-            contentAlignment = Alignment.Center,
+                .border(1.dp, Cyan.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .clickable(onClick = onReminders)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (status) {
-                AssistantStatus.PROCESSING -> androidx.compose.material3.CircularProgressIndicator(
-                    modifier = Modifier.size(36.dp),
-                    color = Color.White,
-                    strokeWidth = 3.dp,
-                )
-                AssistantStatus.LISTENING,
-                AssistantStatus.SPEAKING -> Icon(
-                        Icons.Default.Stop,
-                        contentDescription = if (status == AssistantStatus.LISTENING) "Stop listening" else "Stop speaking",
-                        tint = Color.White,
-                        modifier = Modifier.size(42.dp),
-                    )
-                AssistantStatus.READY -> Icon(
-                    Icons.Default.Mic,
-                    contentDescription = "Start voice input",
-                    tint = Color.White,
-                    modifier = Modifier.size(46.dp),
-                )
-            }
-        }
-        if (status == AssistantStatus.SPEAKING) {
             Icon(
-                Icons.Default.GraphicEq,
+                Icons.Default.Alarm,
                 contentDescription = null,
                 tint = Cyan,
-                modifier = Modifier.align(Alignment.BottomCenter).size(28.dp),
+                modifier = Modifier.size(18.dp),
             )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "REMINDERS",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.1.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                upcomingReminderCount.toString(),
+                color = if (upcomingReminderCount > 0) Cyan else Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .background(Panel.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp))
+                .clickable(onClick = onHistory)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.History,
+                contentDescription = null,
+                tint = Muted,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("HISTORY", color = Muted, fontSize = 11.sp, letterSpacing = 1.1.sp)
         }
     }
 }
@@ -680,55 +860,121 @@ private fun AskAnythingField(
     onValueChange: (String) -> Unit,
     onMicrophone: () -> Unit,
     onSubmit: () -> Unit,
+    level: Float = 0f,
+    listening: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.horizontalGradient(listOf(Color(0xFF102338), Color(0xFF101A31))),
-                RoundedCornerShape(32.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Glass surface: a dark translucent fill plus a bright inner edge.
+                .shadow(22.dp, RoundedCornerShape(30.dp), ambientColor = Blue.copy(alpha = 0.55f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF12233B).copy(alpha = 0.78f),
+                            Color(0xFF0B1626).copy(alpha = 0.92f),
+                        ),
+                    ),
+                    RoundedCornerShape(30.dp),
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.28f), Blue.copy(alpha = 0.45f)),
+                    ),
+                    shape = RoundedCornerShape(30.dp),
+                )
+                .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 13.dp),
+                singleLine = true,
+                textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                cursorBrush = Brush.verticalGradient(listOf(Cyan, ElectricBlueForUi)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (value.isEmpty()) {
+                            Text("Ask anything…", color = Color(0xFF93A7C4), fontSize = 15.sp)
+                        }
+                        innerTextField()
+                    }
+                },
             )
-            .border(1.dp, Blue.copy(alpha = 0.55f), RoundedCornerShape(32.dp))
-            .padding(start = 18.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
+            if (value.isNotBlank()) {
+                IconButton(
+                    onClick = onSubmit,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(
+                            Brush.linearGradient(listOf(Cyan, ElectricBlueForUi)),
+                            CircleShape,
+                        ),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send message",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                // Waveform voice control: no microphone icon anywhere in the interface.
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .clickable(onClick = onMicrophone),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VoiceWaveform(level = level, active = listening)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** Five bars that breathe with the microphone level; the only voice affordance in the bar. */
+@Composable
+private fun VoiceWaveform(level: Float, active: Boolean) {
+    val transition = rememberInfiniteTransition(label = "waveform")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 2f * (Math.PI.toFloat()),
+        animationSpec = infiniteRepeatable(tween(1_100, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "waveform-phase",
+    )
+    val energy = if (active) (0.35f + level * 0.65f) else 0.18f
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier
-                .weight(1f)
-                .padding(vertical = 12.dp),
-            singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { onSubmit() }),
-            decorationBox = { innerTextField ->
-                Box {
-                    if (value.isEmpty()) {
-                        Text("Ask anything…", color = Color(0xFF98A9BF), fontSize = 15.sp)
-                    }
-                    innerTextField()
-                }
-            },
-        )
-        IconButton(
-            onClick = if (value.isBlank()) onMicrophone else onSubmit,
-            modifier = Modifier
-                .size(46.dp)
-                .background(
-                    Brush.linearGradient(listOf(Cyan, Blue, Color(0xFF7455E8))),
-                    CircleShape,
-                ),
-        ) {
-            Icon(
-                if (value.isBlank()) Icons.Default.GraphicEq else Icons.AutoMirrored.Filled.Send,
-                contentDescription = if (value.isBlank()) "Start voice input" else "Send message",
-                tint = Color.White,
-                modifier = Modifier.size(22.dp),
+        repeat(5) { index ->
+            val wobble = (kotlin.math.sin(phase + index * 0.9f) + 1f) / 2f
+            val barHeight = (6f + wobble * 14f * (0.6f + energy)).dp
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(barHeight)
+                    .background(
+                        Brush.verticalGradient(listOf(Cyan, ElectricBlueForUi)),
+                        RoundedCornerShape(2.dp),
+                    ),
             )
         }
     }
 }
+
+private val ElectricBlueForUi = Color(0xFF1B6BFF)
 
 @Composable
 private fun WakeWordStatusLine(
@@ -836,12 +1082,30 @@ private fun SettingsScreen(
     wakeWordRequested: Boolean,
     webSearchEnabled: Boolean,
     speechRate: Float,
+    voiceCheckEnabled: Boolean,
+    voiceProfileExists: Boolean,
+    sensitivity: WakeWordSensitivity,
     onBack: () -> Unit,
     onWakeWordToggle: (Boolean) -> Unit,
     onBatterySettings: () -> Unit,
     onSearchToggle: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
+    onSensitivityChange: (WakeWordSensitivity) -> Unit,
+    onVoiceCheckToggle: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
+    floatingShortcut: FloatingShortcutSettings,
+    reminderSound: ReminderSoundSettings,
+    voiceTest: VoiceTestSettings,
+    onEnableFloatingShortcut: () -> Unit,
+    onDisableFloatingShortcut: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onRestartFloatingShortcut: () -> Unit,
+    onStopFloatingShortcut: () -> Unit,
+    onPickSystemRingtone: () -> Unit,
+    onPickSoundFile: () -> Unit,
+    onPreviewReminderSound: () -> Unit,
+    onResetReminderSound: () -> Unit,
+    onStartVoiceTest: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -877,6 +1141,40 @@ private fun SettingsScreen(
                 onToggle = onWakeWordToggle,
                 onBatterySettings = onBatterySettings,
             )
+            // Sensitivity is a bounded engine setting, not accent support: it only trades missed
+            // detections against false activations within the packaged model's limits.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WakeWordSensitivity.entries.forEach { option ->
+                    val selected = sensitivity == option
+                    TextButton(
+                        onClick = { onSensitivityChange(option) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .background(
+                                if (selected) Blue.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.04f),
+                                RoundedCornerShape(14.dp),
+                            ),
+                    ) {
+                        Text(
+                            option.label,
+                            color = if (selected) Color.White else Muted,
+                            fontSize = 9.sp,
+                            letterSpacing = 0.6.sp,
+                        )
+                    }
+                }
+            }
+            Text(
+                sensitivity.description +
+                    " This changes only how eagerly the packaged model triggers; it does not add " +
+                    "accent support.",
+                color = Muted,
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -898,6 +1196,76 @@ private fun SettingsScreen(
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
             )
+        }
+
+        SectionCard(title = "VOICE OWNER CHECK") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Only respond to my voice", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (voiceCheckEnabled) {
+                            "On. Spoken answers from the wake word require the enrolled voice."
+                        } else {
+                            "Off. FRIDAY answers anyone who says its wake word."
+                        },
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                Switch(
+                    checked = voiceCheckEnabled,
+                    onCheckedChange = onVoiceCheckToggle,
+                    enabled = voiceProfileExists || !voiceCheckEnabled,
+                )
+            }
+            Text(
+                "This is a local voice fingerprint, not a speaker-recognition model. It can tell " +
+                    "clearly different voices apart, but it cannot stop an imitation or a recording " +
+                    "of you, and it never unlocks the phone. Nothing about your voice leaves this " +
+                    "device; only a small numeric profile is stored.",
+                color = Color(0xFFB4C3D7),
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+            )
+            if (!voiceProfileExists) {
+                Text(
+                    "No voice profile has been enrolled yet, so this check is unavailable. " +
+                        "Manual access (unlocking your phone and using FRIDAY directly) always works.",
+                    color = Color(0xFFFFBE55),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
+
+        SectionCard(title = "FLOATING FRIDAY SHORTCUT") {
+            FloatingShortcutSection(
+                settings = floatingShortcut,
+                wakeWordRequested = wakeWordRequested,
+                onEnable = onEnableFloatingShortcut,
+                onDisable = onDisableFloatingShortcut,
+                onOpenOverlaySettings = onOpenOverlaySettings,
+                onRestartService = onRestartFloatingShortcut,
+                onStopService = onStopFloatingShortcut,
+            )
+        }
+
+        SectionCard(title = "REMINDER SOUND") {
+            ReminderSoundSection(
+                settings = reminderSound,
+                onPickSystem = onPickSystemRingtone,
+                onPickFile = onPickSoundFile,
+                onPreview = onPreviewReminderSound,
+                onReset = onResetReminderSound,
+            )
+        }
+
+        SectionCard(title = "VOICE TEST") {
+            VoiceTestSection(voiceTest, onStartVoiceTest)
         }
 
         SectionCard(title = "INTERNET SEARCH") {
@@ -977,5 +1345,270 @@ private fun SectionCard(
     ) {
         Text(title, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
         content()
+    }
+}
+
+/**
+ * Floating FRIDAY Shortcut.
+ *
+ * Every control states what it will do and what Android requires, because the overlay
+ * permission is the one thing users most often expect an app to be able to grant for itself.
+ * It cannot: only the user, in Android Settings, can.
+ */
+@Composable
+private fun FloatingShortcutSection(
+    settings: FloatingShortcutSettings,
+    wakeWordRequested: Boolean,
+    onEnable: () -> Unit,
+    onDisable: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onRestartService: () -> Unit,
+    onStopService: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ShySettingRow(
+            title = "Show the FRIDAY symbol over other apps",
+            subtitle = if (settings.enabled) {
+                "On. A small blue symbol sits above other apps. Tap it to speak."
+            } else {
+                "Off. Turn this on to keep one small FRIDAY symbol available on screen."
+            },
+            checked = settings.enabled,
+            onCheckedChange = { wanted -> if (wanted) onEnable() else onDisable() },
+        )
+
+        StatusLine(
+            "Overlay permission",
+            when {
+                settings.overlayGranted -> "Granted"
+                else -> "Not granted"
+            },
+            ok = settings.overlayGranted,
+        )
+        StatusLine(
+            "Notifications",
+            if (settings.notificationsGranted) "Allowed" else "Blocked (the shortcut cannot stay alive)",
+            ok = settings.notificationsGranted,
+        )
+        StatusLine("Shortcut service", settings.serviceStatus, ok = settings.serviceRunning)
+        StatusLine(
+            "Background wake word",
+            if (wakeWordRequested) "Armed (pauses while the shortcut listens)" else "Off",
+            ok = wakeWordRequested,
+        )
+
+        if (!settings.overlayGranted) {
+            Text(
+                "Why FRIDAY needs this: Android only lets an app draw above other apps with the " +
+                    "\u201CDisplay over other apps\u201D permission, and only you can grant it in " +
+                    "Android Settings. FRIDAY asks for it just for this shortcut and uses it for " +
+                    "nothing else.",
+                color = Color(0xFFB4C3D7),
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onOpenOverlaySettings,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF12364A),
+                    contentColor = Cyan,
+                ),
+            ) {
+                Text(
+                    if (settings.overlayGranted) "OVERLAY SETTINGS" else "OPEN OVERLAY SETTINGS",
+                    fontSize = 9.sp,
+                    letterSpacing = 0.5.sp,
+                )
+            }
+            Button(
+                onClick = if (settings.serviceRunning) onRestartService else onEnable,
+                modifier = Modifier.weight(1f),
+                enabled = settings.overlayGranted && settings.enabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF12364A),
+                    contentColor = Cyan,
+                ),
+            ) {
+                Text(if (settings.serviceRunning) "RESTART" else "START", fontSize = 9.sp, letterSpacing = 0.5.sp)
+            }
+            Button(
+                onClick = onStopService,
+                modifier = Modifier.weight(1f),
+                enabled = settings.serviceRunning,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF2A1620),
+                    contentColor = Color(0xFFFFB4B4),
+                ),
+            ) {
+                Text("STOP", fontSize = 9.sp, letterSpacing = 0.5.sp)
+            }
+        }
+
+        if (settings.aggressiveBatteryManager) {
+            Text(
+                "This phone (vivo/iQOO) stops background services aggressively. If the symbol " +
+                    "disappears after a while, allow FRIDAY to run in the background in the " +
+                    "phone's Battery settings, and lock FRIDAY in the recent-apps view.",
+                color = Color(0xFFFFBE55),
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+        }
+
+        Text("WHERE ANDROID ALLOWS THE OVERLAY", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+        OverlayLimitations.points.forEach { point ->
+            Text("• $point", color = Color(0xFFB4C3D7), fontSize = 11.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+/** Reminder sound: current choice, a preview, and the two sources FRIDAY supports. */
+@Composable
+private fun ReminderSoundSection(
+    settings: ReminderSoundSettings,
+    onPickSystem: () -> Unit,
+    onPickFile: () -> Unit,
+    onPreview: () -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Current sound", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text(settings.currentName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (settings.kind != "default") {
+            Text(
+                if (settings.kind == "file") "A copy stored in FRIDAY's private storage."
+                else "A ringtone from this phone.",
+                color = Muted,
+                fontSize = 10.sp,
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onPickSystem,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF12364A),
+                    contentColor = Cyan,
+                ),
+            ) {
+                Text("PHONE RINGTONE", fontSize = 9.sp, letterSpacing = 0.6.sp)
+            }
+            Button(
+                onClick = onPickFile,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF12364A),
+                    contentColor = Cyan,
+                ),
+            ) {
+                Text("AUDIO FILE", fontSize = 9.sp, letterSpacing = 0.6.sp)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onPreview) {
+                Text(if (settings.previewing) "STOP PREVIEW" else "PREVIEW", color = Cyan, fontSize = 10.sp)
+            }
+            TextButton(onClick = onReset) {
+                Text("USE DEFAULT", color = Muted, fontSize = 10.sp)
+            }
+        }
+
+        settings.message?.let { message ->
+            Text(message, color = Color(0xFFFFD79A), fontSize = 11.sp, lineHeight = 16.sp)
+        }
+
+        Text(
+            "FRIDAY does not download ringtones by itself. To use a sound from the internet, " +
+                "save it in a browser first (respecting its licence), then choose \u201CAudio " +
+                "file\u201D and select it. FRIDAY checks that the file is audio, copies it into " +
+                "its private storage, and never uploads it.",
+            color = Color(0xFFB4C3D7),
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+    }
+}
+
+/** The on-device wake-word recording test. */
+@Composable
+private fun VoiceTestSection(settings: VoiceTestSettings, onStart: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(settings.prompt, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(
+            "FRIDAY records a few short samples on this device, runs the same offline wake-word " +
+                "engine it uses in the background, and tells you which pronunciation it matched. " +
+                "The recordings are analysed in memory and are not saved or uploaded.",
+            color = Color(0xFFB4C3D7),
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        if (settings.running) {
+            StatusLine(
+                "Recording",
+                "${settings.samplesCaptured} of ${settings.totalSamples} samples",
+                ok = true,
+            )
+        }
+        settings.results.forEach { result ->
+            StatusLine(
+                "Sample ${result.sample}",
+                if (result.detected) {
+                    "Recognised as ${result.variant ?: "FRIDAY"}" +
+                        (result.latencySeconds?.let { String.format(Locale.US, " (%.2f s)", it) } ?: "")
+                } else {
+                    "Not recognised"
+                },
+                ok = result.detected,
+            )
+        }
+        Button(
+            onClick = onStart,
+            enabled = !settings.running,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF12364A),
+                contentColor = Cyan,
+            ),
+        ) {
+            Text(if (settings.running) "LISTENING…" else "RUN VOICE TEST", fontSize = 11.sp, letterSpacing = 1.sp)
+        }
+    }
+}
+
+@Composable
+private fun ShySettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun StatusLine(label: String, value: String, ok: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(if (ok) Cyan else Color(0xFFFF8A80), CircleShape),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Text(value, color = if (ok) Color(0xFFD7E5F4) else Color(0xFFFFC9C4), fontSize = 11.sp)
     }
 }

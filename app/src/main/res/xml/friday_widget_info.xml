@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  One 1x1 cell shortcut for the home screen. Required because the floating overlay is not
+  available to users who do not grant the overlay permission, and not visible on the lock screen.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_friday_description"
+    android:initialLayout="@layout/widget_friday"
+    android:minWidth="56dp"
+    android:minHeight="56dp"
+    android:previewImage="@drawable/ic_friday_symbol"
+    android:resizeMode="none"
+    android:targetCellWidth="1"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

@@ -50,7 +50,7 @@ class ConversationDatabaseTest {
             context,
             JarvisDatabase::class.java,
             LEGACY_DATABASE,
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
 
         try {
             val dao = database.conversationDao()

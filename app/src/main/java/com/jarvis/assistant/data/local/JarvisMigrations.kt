@@ -76,3 +76,44 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         )
     }
 }
+
+/**
+ * Adds the reminder state machine and the FRIDAY alarm registry.
+ *
+ * Purely additive: existing reminder rows keep their id, title, creation time and schedule,
+ * are marked PENDING, and get a stable [ReminderEntity.scheduleToken] derived from the row
+ * id so no alert identity is shared between two reminders. Conversations are untouched.
+ *
+ * Column order and defaults must match [ReminderEntity] and [FridayAlarmEntity] exactly:
+ * Room validates the migrated schema against the entities at open time.
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE reminders ADD COLUMN scheduleToken INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE reminders ADD COLUMN status TEXT NOT NULL DEFAULT 'PENDING'")
+        db.execSQL("ALTER TABLE reminders ADD COLUMN completedAt INTEGER DEFAULT NULL")
+        db.execSQL("ALTER TABLE reminders ADD COLUMN armedAt INTEGER DEFAULT NULL")
+        db.execSQL("UPDATE reminders SET scheduleToken = id WHERE scheduleToken = 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_reminders_scheduleToken ON reminders(scheduleToken)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS friday_alarms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                hour INTEGER NOT NULL,
+                minute INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                createdAt INTEGER NOT NULL,
+                deletedAt INTEGER
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_friday_alarms_hour_minute " +
+                "ON friday_alarms(hour, minute)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_friday_alarms_createdAt " +
+                "ON friday_alarms(createdAt)",
+        )
+    }
+}

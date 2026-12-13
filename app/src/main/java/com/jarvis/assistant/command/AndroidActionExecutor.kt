@@ -8,7 +8,17 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.util.Log
+import com.jarvis.assistant.alarm.AlarmMatch
+import com.jarvis.assistant.alarm.CreateAlarmResult
+import com.jarvis.assistant.alarm.FridayAlarmManager
+import com.jarvis.assistant.data.local.FridayAlarmDao
+import com.jarvis.assistant.data.local.JarvisDatabaseFactory
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Executes device actions on the resumed Activity's main thread, after the caller has
@@ -17,6 +27,7 @@ import java.util.Locale
 class AndroidActionExecutor {
     private val tag = "JarvisAction"
     private val controls = DeviceControls(tag)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun execute(activity: Activity, command: AssistantCommand): CommandOutcome {
         return try {
@@ -47,9 +58,14 @@ class AndroidActionExecutor {
                 is AssistantCommand.OpenSettings -> controls.openSettings(activity, command.page)
                 is AssistantCommand.WebSearch -> controls.webSearch(activity, command.query)
                 is AssistantCommand.SetReminder,
+                is AssistantCommand.SetReminderAt,
                 is AssistantCommand.CancelReminder,
-                AssistantCommand.ListReminders ->
-                    CommandOutcome.Failed("FRIDAY could not route that reminder request.")
+                is AssistantCommand.CancelReminderByTitle,
+                AssistantCommand.ListReminders,
+                AssistantCommand.ListFridayAlarms,
+                is AssistantCommand.CancelFridayAlarm,
+                AssistantCommand.DeleteAllFridayAlarms ->
+                    CommandOutcome.Failed("FRIDAY could not route that request.")
                 AssistantCommand.Cancel -> CommandOutcome.Completed("Cancelled. Nothing was done.")
             }
         } catch (_: ActivityNotFoundException) {
@@ -67,19 +83,40 @@ class AndroidActionExecutor {
      * EXTRA_SKIP_UI must be a boolean. With `true`, Clock creates the alarm immediately and
      * stays silent; with `false` (or a wrong type) most Clock apps open an editor instead and
      * nothing is saved until the user taps Done.
+     *
+     * Android cannot confirm that Clock stored the alarm, so the useful, accurate claim is
+     * that the request was accepted. The alarm is also recorded in FRIDAY's own registry so
+     * it can be listed and deleted later without touching the user's other alarms.
      */
     private fun setAlarm(activity: Activity, command: AssistantCommand.SetAlarm): CommandOutcome {
-        activity.startActivity(
-            Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, command.hour)
-                putExtra(AlarmClock.EXTRA_MINUTES, command.minute)
-                putExtra(AlarmClock.EXTRA_MESSAGE, "FRIDAY")
-                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            },
-        )
-        Log.i(tag, "SET_ALARM dispatched hour=${command.hour} minute=${command.minute}")
-        return CommandOutcome.Completed("Alarm set for ${formatTime(command.hour, command.minute)}.")
+        val manager = FridayAlarmManager(activity, alarmDao(activity))
+        return when (val result = manager.createAlarm(activity, command.hour, command.minute, command.dayOffset)) {
+            is CreateAlarmResult.Failed -> CommandOutcome.Failed(result.message)
+            is CreateAlarmResult.Accepted -> {
+                ioScope.launch {
+                    try {
+                        manager.recordCreated(result.hour, result.minute)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(tag, "Could not record the FRIDAY alarm.", error)
+                    }
+                }
+                val dayText = when (command.dayOffset) {
+                    0 -> " today"
+                    1 -> " tomorrow"
+                    else -> ""
+                }
+                CommandOutcome.Completed(
+                    "Alarm set for ${formatTime(command.hour, command.minute)}$dayText.",
+                )
+            }
+        }
     }
+
+    /** Opens a short-lived database just for the alarm registry. */
+    private fun alarmDao(activity: Activity): FridayAlarmDao =
+        JarvisDatabaseFactory.create(activity.applicationContext).fridayAlarmDao()
 
     private fun setTimer(activity: Activity, command: AssistantCommand.SetTimer): CommandOutcome {
         activity.startActivity(
