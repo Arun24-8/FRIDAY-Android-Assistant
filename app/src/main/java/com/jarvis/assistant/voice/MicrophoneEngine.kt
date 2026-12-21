@@ -244,8 +244,11 @@ class MicrophoneCapture(private val context: Context) {
         var sum = 0.0
         for (sample in samples) sum += sample * sample
         val rms = sqrt(sum / count).toFloat()
-        // -50 dBFS .. 0 dBFS mapped to 0..1; speech sits comfortably in the middle.
-        val level = ((rms * 20f) / 1f).coerceIn(0f, 1f)
+        // RMS is a 0..1 linear amplitude. Convert it to dBFS (-60..0) and map that range
+        // to 0..1 so quiet speech (about -30 dBFS) lands mid-scale instead of clamping to 1
+        // (the previous rms*20 formula saturated on any voice louder than -40 dBFS).
+        val dbfs = 20f * kotlin.math.log10(rms.coerceAtLeast(1e-4f))
+        val level = ((dbfs + 60f) / 60f).coerceIn(0f, 1f)
         return AudioBlock(samples, level)
     }
 

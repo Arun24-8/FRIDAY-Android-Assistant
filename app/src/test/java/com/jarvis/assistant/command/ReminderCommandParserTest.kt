@@ -54,6 +54,13 @@ class ReminderCommandParserTest {
     }
 
     @Test
+    fun `midnight crossing keeps the requested day`() {
+        // 00:30 is tomorrow when said at 10:00; 23:30 is still today.
+        assertEquals(instantOf(2025, 12, 9, 0, 30), reminderAt("remind me at 12:30 AM to sleep").scheduledAt)
+        assertEquals(instantOf(2025, 12, 8, 23, 30), reminderAt("remind me at 11:30 PM to sleep").scheduledAt)
+    }
+
+    @Test
     fun `remind me about phrasing keeps only the title`() {
         assertEquals("tcs exam", reminderAt("Remind me at 5 PM about my TCS exam").title)
     }
@@ -99,6 +106,30 @@ class ReminderCommandParserTest {
     fun `bare hour with no AM PM is never silently scheduled`() {
         val question = clarification("remind me at 8 about standup")
         assertTrue(question, question.isNotBlank())
+    }
+
+    @Test
+    fun `a bare 12-hour clock time with no AM PM asks instead of guessing`() {
+        // "7:30" with no period word could be morning or evening: clarify, never assume.
+        val question = clarification("remind me at 7:30 to complete my assignment")
+        assertTrue(question, question.contains("AM", ignoreCase = true) && question.contains("PM", ignoreCase = true))
+    }
+
+    @Test
+    fun `a 24-hour clock time with no AM PM is used literally`() {
+        val reminder = reminderAt("remind me at 18:30 to attend a meeting")
+        assertEquals("attend a meeting", reminder.title)
+        assertEquals(instantOf(2025, 12, 8, 18, 30), reminder.scheduledAt)
+        // A zero-padded 24-hour time is also unambiguous and must not ask about AM/PM.
+        val padded = reminderAt("remind me at 09:15 to study")
+        assertEquals(instantOf(2025, 12, 9, 9, 15), padded.scheduledAt)
+    }
+
+    @Test
+    fun `7 30 PM is never interpreted as 7 30 AM`() {
+        val reminder = reminderAt("Friday, remind me at 7:30 PM to complete my assignment")
+        assertEquals("complete my assignment", reminder.title)
+        assertEquals(instantOf(2025, 12, 8, 19, 30), reminder.scheduledAt)
     }
 
     @Test

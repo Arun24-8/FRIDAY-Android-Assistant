@@ -2,6 +2,7 @@ package com.jarvis.assistant.voice
 
 import android.content.Context
 import kotlin.math.sin
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -105,6 +106,59 @@ class SpeakerVerifierTest {
         val samples = List(SpeakerVerifier.MIN_SAMPLES) { SpeakerVerifier.fingerprint(tone(180.0))!! }
         SpeakerVerifier.enrol(context, samples)
         assertFalse(SpeakerVerifier.verify(context, floatArrayOf(1f, 2f, 3f)))
+    }
+
+    @Test
+    fun `classify distinguishes a match from a different voice`() {
+        val samples = List(SpeakerVerifier.MIN_SAMPLES) { SpeakerVerifier.fingerprint(tone(180.0))!! }
+        SpeakerVerifier.enrol(context, samples)
+        assertEquals(SpeakerVerifier.Match.MATCH, SpeakerVerifier.classify(context, tone(180.0).let(SpeakerVerifier::fingerprint)!!))
+        assertEquals(SpeakerVerifier.Match.NO_MATCH, SpeakerVerifier.classify(context, SpeakerVerifier.fingerprint(tone(1_400.0))!!))
+    }
+
+    @Test
+    fun `no profile classifies as uncertain rather than verified`() {
+        assertEquals(
+            SpeakerVerifier.Match.UNCERTAIN,
+            SpeakerVerifier.classify(context, SpeakerVerifier.fingerprint(tone(180.0))!!),
+        )
+    }
+
+    @Test
+    fun `the acceptance threshold is configurable and bounded`() {
+        assertEquals(SpeakerVerifier.ACCEPT_DISTANCE, SpeakerVerifier.threshold(context))
+        SpeakerVerifier.setThreshold(context, 0.9f)
+        assertEquals(0.9f, SpeakerVerifier.threshold(context))
+        SpeakerVerifier.setThreshold(context, 0.01f)
+        assertEquals(SpeakerVerifier.MIN_THRESHOLD, SpeakerVerifier.threshold(context))
+        SpeakerVerifier.setThreshold(context, 99f)
+        assertEquals(SpeakerVerifier.MAX_THRESHOLD, SpeakerVerifier.threshold(context))
+        SpeakerVerifier.forget(context)
+    }
+
+    @Test
+    fun `a stricter threshold rejects a voice the default accepts`() {
+        val samples = List(SpeakerVerifier.MIN_SAMPLES) { SpeakerVerifier.fingerprint(tone(180.0))!! }
+        SpeakerVerifier.enrol(context, samples)
+        // Find a synthetic "other voice" whose distance is between the strict minimum and the
+        // default, so a stricter threshold can be shown to flip the decision.
+        var found: FloatArray? = null
+        var distance = 0.0
+        for (hz in 200..1_400 step 25) {
+            val fp = SpeakerVerifier.fingerprint(tone(hz.toDouble())) ?: continue
+            val d = SpeakerVerifier.distanceFromProfile(context, fp) ?: continue
+            if (d > SpeakerVerifier.MIN_THRESHOLD + 0.05 && d < SpeakerVerifier.ACCEPT_DISTANCE - 0.05) {
+                found = fp
+                distance = d
+                break
+            }
+        }
+        val other = found ?: return // No synthetic sample in range; threshold bounds are tested separately.
+        SpeakerVerifier.setThreshold(context, SpeakerVerifier.ACCEPT_DISTANCE)
+        assertTrue("expected the default to accept at distance $distance", SpeakerVerifier.verify(context, other))
+        SpeakerVerifier.setThreshold(context, (distance - 0.05).toFloat())
+        assertFalse("stricter threshold must reject at distance $distance", SpeakerVerifier.verify(context, other))
+        SpeakerVerifier.forget(context)
     }
 
     @Test

@@ -67,6 +67,7 @@ class VoiceTestRecorder(private val context: Context) {
             val spotter = withContext(Dispatchers.Default) { WakeWordEngine.create(context) }
             capture.open()
             val results = mutableListOf<VoiceTestResult>()
+            var silentSamples = 0
             for (sample in 1..TOTAL_SAMPLES) {
                 mutableState.value = mutableState.value.copy(
                     running = true,
@@ -75,6 +76,7 @@ class VoiceTestRecorder(private val context: Context) {
                     results = results.toList(),
                 )
                 val result = captureOne(spotter, capture, sample)
+                if (!result.detected && result.peakLevel < SPEECH_LEVEL) silentSamples++
                 results += result
                 mutableState.value = mutableState.value.copy(
                     samplesCaptured = sample,
@@ -86,15 +88,25 @@ class VoiceTestRecorder(private val context: Context) {
             mutableState.value = mutableState.value.copy(
                 running = false,
                 prompt = when {
+                    // "Failed" because the microphone produced no audio is a different failure
+                    // from "failed" because the word was not matched: say which, never claim success.
+                    results.any { it.microphoneFailed } ->
+                        "The microphone did not return any audio. Check that another app is not " +
+                            "using it, that FRIDAY has microphone permission, and try again."
+                    silentSamples == results.size ->
+                        "The microphone did not pick up any speech: every sample was silent. " +
+                            "Check that FRIDAY may use the microphone, that nothing is muting it, " +
+                            "and that you are close enough, then run the test again."
                     recognised == results.size ->
                         "All $recognised samples were recognised. Wake-word detection works for your voice."
                     recognised > 0 ->
                         "$recognised of ${results.size} samples were recognised. The misses are usually " +
                             "distance or background noise; try again in a quieter room."
                     else ->
-                        "None of the samples were recognised. Try speaking slightly slower and closer, " +
-                            "then run the test again. If it still fails, the packaged model does not " +
-                            "match your pronunciation and a model trained on your accent would be needed."
+                        "Speech was heard, but none of the samples were recognised as FRIDAY. Try " +
+                            "speaking slightly slower and closer. If it still fails, the packaged " +
+                            "model does not match your pronunciation; the Voice Owner Check is a " +
+                            "separate feature and still works."
                 },
             )
         } catch (error: SecurityException) {
@@ -127,11 +139,25 @@ class VoiceTestRecorder(private val context: Context) {
         val stream = spotter.createStream()
         val deadline = System.currentTimeMillis() + SAMPLE_SECONDS * 1_000L
         var elapsedSeconds = 0f
+        var peak = 0f
+        var readFailures = 0
+        var blocksRead = 0
         try {
             while (System.currentTimeMillis() < deadline) {
                 if (!currentCoroutineContext().isActive) break
-                val block = capture.read() ?: continue
+                val block = capture.read()
+                if (block == null) {
+                    readFailures++
+                    // A dead AudioRecord returns null immediately; retry briefly, then say
+                    // so instead of spinning for the whole sample window.
+                    if (readFailures > MAX_READ_FAILURES) break
+                    delay(50)
+                    continue
+                }
+                readFailures = 0
+                blocksRead++
                 elapsedSeconds += 0.1f
+                peak = maxOf(peak, block.level)
                 mutableState.value = mutableState.value.copy(level = block.level)
                 stream.acceptWaveform(block.samples, sampleRate = MicrophoneCapture.SAMPLE_RATE)
                 while (spotter.isReady(stream)) {
@@ -144,11 +170,19 @@ class VoiceTestRecorder(private val context: Context) {
                             detected = true,
                             variant = WakeWordKeywords.displayName(keyword),
                             latencySeconds = result.timestamps.lastOrNull() ?: elapsedSeconds,
+                            peakLevel = peak,
                         )
                     }
                 }
             }
-            VoiceTestResult(sample = sample, detected = false, variant = null, latencySeconds = null)
+            VoiceTestResult(
+                sample = sample,
+                detected = false,
+                variant = null,
+                latencySeconds = null,
+                peakLevel = peak,
+                microphoneFailed = blocksRead == 0,
+            )
         } finally {
             runCatching { stream.release() }
         }
@@ -159,5 +193,13 @@ class VoiceTestRecorder(private val context: Context) {
         const val TOTAL_SAMPLES = 3
         const val SAMPLE_SECONDS = 4
         const val BETWEEN_SAMPLES_MS = 700L
+        /** Consecutive null reads (about 1.5 s) after which the recorder is treated as dead. */
+        const val MAX_READ_FAILURES = 30
+        /**
+         * Level above which 100 ms counts as speech rather than room noise.
+         * [com.jarvis.assistant.voice.MicrophoneCapture] reports 0..1 mapped from -60..0 dBFS,
+         * so 0.25 is about -45 dBFS: a clearly audible voice in a room, above typical silence.
+         */
+        const val SPEECH_LEVEL = 0.25f
     }
 }

@@ -1,5 +1,7 @@
 package com.jarvis.assistant.ui.screens
 
+import com.jarvis.assistant.voice.SpeakerVerifier
+
 /**
  * Everything the Floating FRIDAY Shortcut settings section needs to render.
  *
@@ -62,7 +64,36 @@ data class VoiceTestResult(
     val variant: String?,
     /** Seconds from the start of the sample to the match. */
     val latencySeconds: Float?,
+    /** Highest level seen while listening, 0..1. Separates "silent" from "misheard". */
+    val peakLevel: Float = 0f,
+    /** True when the microphone returned no audio at all (a hardware/permission problem). */
+    val microphoneFailed: Boolean = false,
 )
+
+/**
+ * State of the owner voice enrolment flow.
+ *
+ * Enrolment is explicit: the user presses a button, speaks the requested number of samples, and
+ * is told the outcome. It is never started automatically and never reuses a wake-word detection
+ * as a voice sample.
+ */
+data class VoiceEnrolment(
+    /** True once this recorder has been started at least once. */
+    val started: Boolean = false,
+    val running: Boolean = false,
+    /** 0..[SpeakerVerifier.MIN_SAMPLES] usable samples captured so far. */
+    val samplesCaptured: Int = 0,
+    /** Microphone level 0..1 for the live meter. */
+    val level: Float = 0f,
+    /** Instruction shown while enrolling. */
+    val prompt: String = "Record three short samples of your voice.",
+    /** Result or refusal message shown when enrolment ends. */
+    val status: String? = null,
+    /** True when [status] describes a failure, so the UI can colour it as one. */
+    val failed: Boolean = false,
+) {
+    val totalSamples: Int get() = SpeakerVerifier.MIN_SAMPLES
+}
 
 /** Explains where the floating shortcut can and cannot appear, per Android's own rules. */
 object OverlayLimitations {

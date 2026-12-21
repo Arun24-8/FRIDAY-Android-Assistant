@@ -122,9 +122,13 @@ class ReminderCommandParser(
 
         // Never guess between AM and PM: "remind me at 8 about standup" must be clarified.
         if (isAmbiguousBareHour(timePart)) {
+            val hour = Regex("\\d{1,2}").find(timePart)?.value ?: "8"
+            val minute = Regex("\\d{1,2}[:.](\\d{2})").find(timePart)
+                ?.groupValues?.get(1)?.let { ":$it" }
+                ?: ":00"
             return CommandParseResult.Clarification(
-                "Did you mean ${bareHourLabel(timePart, "AM")} or ${bareHourLabel(timePart, "PM")} " +
-                    "for \"$title\"?",
+                "You want a reminder for \"$title\" at $hour$minute. Is that " +
+                    "${bareHourLabel(timePart, "AM")} or ${bareHourLabel(timePart, "PM")}?",
             )
         }
 
@@ -243,8 +247,12 @@ class ReminderCommandParser(
     }
 
     /**
-     * A bare hour such as "at 8" is genuinely ambiguous. Without AM/PM, a 24-hour prefix or a
-     * day word there is nothing to disambiguate it, so it is reported rather than scheduled.
+     * A clock time without AM/PM is genuinely ambiguous when its hour is 1..12:
+     * "at 8" and "at 7:30" could each be morning or evening. Without a period word, a 24-hour
+     * reading ("17:30", "07:30") or an hour above 12, the parser asks instead of guessing.
+     *
+     * A day word ("tomorrow at 7:30") does not resolve AM/PM, so it does not make the time
+     * unambiguous.
      */
     private fun isAmbiguousBareHour(phrase: String): Boolean {
         val lower = phrase.lowercase(Locale.ROOT)
@@ -253,13 +261,13 @@ class ReminderCommandParser(
         ) {
             return false
         }
-        if (Regex("\\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b")
-                .containsMatchIn(lower)
-        ) {
-            return false
+        // A 24-hour reading is unambiguous: an hour above 12 ("17:30") or a zero-padded
+        // hour ("07:30", the conventional 24-hour form).
+        Regex("\\b(\\d{2})[:.](\\d{2})\\b").find(lower)?.let { match ->
+            val hourText = match.groupValues[1]
+            val hour = hourText.toIntOrNull()
+            if (hour != null && (hour >= 13 || hourText.startsWith("0"))) return false
         }
-        // A colon form ("17:30") or an hour above 12 is already unambiguous.
-        if (Regex("\\d{1,2}[:.]\\d{2}").containsMatchIn(lower)) return false
         val hour = Regex("\\d{1,2}").find(lower)?.value?.toIntOrNull()
         return hour != null && hour in 1..12
     }

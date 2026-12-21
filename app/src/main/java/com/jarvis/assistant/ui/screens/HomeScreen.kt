@@ -124,6 +124,8 @@ fun HomeScreen(
     val speechRate by viewModel.speechRate.collectAsState()
     val voiceCheckEnabled by viewModel.voiceCheckEnabled.collectAsState()
     val voiceProfileExists by viewModel.voiceProfileExists.collectAsState()
+    val voiceEnrolment by viewModel.voiceEnrolment.collectAsState()
+    val voiceThreshold by viewModel.voiceThreshold.collectAsState()
     val wakeWordSensitivity by viewModel.wakeWordSensitivity.collectAsState()
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -165,6 +167,9 @@ fun HomeScreen(
     // The floating shortcut can activate while the app is open. The orb must reflect it, so the
     // app never shows a calm idle sphere while the microphone is actually open.
     val shortcutState by com.jarvis.assistant.voice.ShortcutRuntime.state.collectAsState()
+    // The background service owns the microphone most of the time, so the waiting orb reacts to
+    // the real level the keyword spotter is hearing - not to a timer.
+    val wakeWordLevel by com.jarvis.assistant.voice.WakeWordLevel.state.collectAsState()
     val effectiveStatus = when (shortcutState.mode) {
         com.jarvis.assistant.voice.ShortcutMode.LISTENING -> AssistantStatus.LISTENING
         com.jarvis.assistant.voice.ShortcutMode.PROCESSING -> AssistantStatus.PROCESSING
@@ -172,10 +177,10 @@ fun HomeScreen(
         com.jarvis.assistant.voice.ShortcutMode.IDLE,
         com.jarvis.assistant.voice.ShortcutMode.HIDDEN -> status
     }
-    val effectiveLevel = if (shortcutState.mode == com.jarvis.assistant.voice.ShortcutMode.LISTENING) {
-        shortcutState.level
-    } else {
-        inputLevel
+    val effectiveLevel = when {
+        shortcutState.mode == com.jarvis.assistant.voice.ShortcutMode.LISTENING -> shortcutState.level
+        effectiveStatus == AssistantStatus.READY && wakeWordRequested -> wakeWordLevel
+        else -> inputLevel
     }
     // Every time Settings becomes visible, re-read permission and service state, so returning
     // from Android's overlay screen shows the result immediately.
@@ -308,13 +313,19 @@ fun HomeScreen(
             speechRate = speechRate,
             voiceCheckEnabled = voiceCheckEnabled,
             voiceProfileExists = voiceProfileExists,
+            voiceEnrolment = voiceEnrolment,
             sensitivity = wakeWordSensitivity,
+            voiceThreshold = voiceThreshold,
+            onVoiceThresholdChange = viewModel::setVoiceThreshold,
             onBack = { showSettings = false },
             onWakeWordToggle = ::toggleWakeWord,
             onBatterySettings = ::openBatterySettings,
             onSearchToggle = viewModel::setWebSearchEnabled,
             onSpeechRateChange = viewModel::setSpeechRate,
             onVoiceCheckToggle = viewModel::setVoiceCheckEnabled,
+            onStartVoiceEnrolment = viewModel::startVoiceEnrolment,
+            onCancelVoiceEnrolment = viewModel::cancelVoiceEnrolment,
+            onForgetVoiceProfile = viewModel::forgetVoiceProfile,
             onSensitivityChange = viewModel::setWakeWordSensitivity,
             onCheckUpdates = {
                 showSettings = false
@@ -1084,7 +1095,10 @@ private fun SettingsScreen(
     speechRate: Float,
     voiceCheckEnabled: Boolean,
     voiceProfileExists: Boolean,
+    voiceEnrolment: VoiceEnrolment,
     sensitivity: WakeWordSensitivity,
+    voiceThreshold: Float = com.jarvis.assistant.voice.SpeakerVerifier.ACCEPT_DISTANCE,
+    onVoiceThresholdChange: (Float) -> Unit = {},
     onBack: () -> Unit,
     onWakeWordToggle: (Boolean) -> Unit,
     onBatterySettings: () -> Unit,
@@ -1092,6 +1106,9 @@ private fun SettingsScreen(
     onSpeechRateChange: (Float) -> Unit,
     onSensitivityChange: (WakeWordSensitivity) -> Unit,
     onVoiceCheckToggle: (Boolean) -> Unit,
+    onStartVoiceEnrolment: () -> Unit,
+    onCancelVoiceEnrolment: () -> Unit,
+    onForgetVoiceProfile: () -> Unit,
     onCheckUpdates: () -> Unit,
     floatingShortcut: FloatingShortcutSettings,
     reminderSound: ReminderSoundSettings,
@@ -1207,7 +1224,7 @@ private fun SettingsScreen(
                     Text("Only respond to my voice", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
                         if (voiceCheckEnabled) {
-                            "On. Spoken answers from the wake word require the enrolled voice."
+                            "On. Alarm, reminder, call and message requests from the wake word and the shortcut require the enrolled voice."
                         } else {
                             "Off. FRIDAY answers anyone who says its wake word."
                         },
@@ -1230,6 +1247,39 @@ private fun SettingsScreen(
                 color = Color(0xFFB4C3D7),
                 fontSize = 11.sp,
                 lineHeight = 17.sp,
+            )
+            // Confidence threshold: lower = stricter (fewer false accepts, more false rejects).
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Match strictness", color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(
+                    String.format(Locale.US, "%.2f", voiceThreshold),
+                    color = Cyan,
+                    fontSize = 11.sp,
+                )
+            }
+            Slider(
+                value = voiceThreshold,
+                onValueChange = onVoiceThresholdChange,
+                valueRange = com.jarvis.assistant.voice.SpeakerVerifier.MIN_THRESHOLD..
+                    com.jarvis.assistant.voice.SpeakerVerifier.MAX_THRESHOLD,
+                steps = 18,
+                enabled = voiceProfileExists,
+            )
+            Text(
+                "Lower values are stricter: an unclear match is rejected rather than accepted.",
+                color = Muted,
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+            )
+            VoiceEnrolmentSection(
+                settings = voiceEnrolment,
+                profileExists = voiceProfileExists,
+                onStart = onStartVoiceEnrolment,
+                onCancel = onCancelVoiceEnrolment,
+                onForget = onForgetVoiceProfile,
             )
             if (!voiceProfileExists) {
                 Text(
@@ -1369,9 +1419,9 @@ private fun FloatingShortcutSection(
         ShySettingRow(
             title = "Show the FRIDAY symbol over other apps",
             subtitle = if (settings.enabled) {
-                "On. A small blue symbol sits above other apps. Tap it to speak."
+                "On. A small blue orb sits above other apps — pink while FRIDAY is listening. Tap it to speak; drag it anywhere."
             } else {
-                "Off. Turn this on to keep one small FRIDAY symbol available on screen."
+                "Off. Turn this on to keep one small FRIDAY orb available on screen."
             },
             checked = settings.enabled,
             onCheckedChange = { wanted -> if (wanted) onEnable() else onDisable() },
@@ -1534,6 +1584,81 @@ private fun ReminderSoundSection(
     }
 }
 
+/**
+ * Explicit owner voice enrolment.
+ *
+ * The user presses ENROL, speaks three samples, and is told exactly what happened. Re-enrolling
+ * replaces the template; FORGET removes it and turns the owner check off.
+ */
+@Composable
+private fun VoiceEnrolmentSection(
+    settings: VoiceEnrolment,
+    profileExists: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onForget: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            if (profileExists) "Your voice is enrolled on this device." else "Enrol your voice to use the owner check.",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        if (settings.running) {
+            Text(settings.prompt, color = Color(0xFFE9D7FF), fontSize = 12.sp, lineHeight = 17.sp)
+            StatusLine(
+                "Progress",
+                "${settings.samplesCaptured} of ${settings.totalSamples} samples",
+                ok = true,
+            )
+        } else if (settings.status != null) {
+            Text(
+                settings.status,
+                color = if (settings.failed) Color(0xFFFFBE55) else Color(0xFFB7F3D0),
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = if (settings.running) onCancel else onStart,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (settings.running) Color(0xFF2A1620) else Color(0xFF12364A),
+                    contentColor = if (settings.running) Color(0xFFFFB4B4) else Cyan,
+                ),
+            ) {
+                Text(
+                    if (settings.running) "STOP" else if (profileExists) "ENROL AGAIN" else "ENROL VOICE",
+                    fontSize = 10.sp,
+                    letterSpacing = 0.8.sp,
+                )
+            }
+            if (profileExists) {
+                Button(
+                    onClick = onForget,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2A1620),
+                        contentColor = Color(0xFFFFB4B4),
+                    ),
+                ) {
+                    Text("REMOVE PROFILE", fontSize = 10.sp, letterSpacing = 0.8.sp)
+                }
+            }
+        }
+        Text(
+            "Three recordings are analysed on this device and only a small numeric profile is kept. " +
+                "Wake-word volume, distance and background noise change the result, so enrol in the " +
+                "room where you usually use FRIDAY.",
+            color = Color(0xFFB4C3D7),
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+    }
+}
+
 /** The on-device wake-word recording test. */
 @Composable
 private fun VoiceTestSection(settings: VoiceTestSettings, onStart: () -> Unit) {
@@ -1560,6 +1685,8 @@ private fun VoiceTestSection(settings: VoiceTestSettings, onStart: () -> Unit) {
                 if (result.detected) {
                     "Recognised as ${result.variant ?: "FRIDAY"}" +
                         (result.latencySeconds?.let { String.format(Locale.US, " (%.2f s)", it) } ?: "")
+                } else if (result.microphoneFailed) {
+                    "No microphone audio"
                 } else {
                     "Not recognised"
                 },

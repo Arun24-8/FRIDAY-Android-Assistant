@@ -288,15 +288,34 @@ class ReminderManager internal constructor(
      */
     private const val DUPLICATE_WINDOW_MILLIS = 2_000L
 
-        /** "5:00 PM" — short and natural when spoken. */
-        fun speakTime(epochMillis: Long): String =
-            java.text.SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(epochMillis))
+        /**
+         * Spoken form of a reminder time, following the user's Android 12/24-hour setting.
+         *
+         * The *parser* accepts both formats regardless ("7:30 PM" and "19:30" both work);
+         * only the confirmation follows the phone's own clock preference, so a user who reads
+         * 24-hour times is not told "7:30 PM" and a user who reads AM/PM is not told "19:30".
+         *
+         * Falls back to the 12-hour form when no app context has been registered yet, which only
+         * happens in plain unit tests that construct the manager directly.
+         */
+        fun speakTime(epochMillis: Long): String {
+            val context = appContext
+            val twentyFourHour = context != null &&
+                android.text.format.DateFormat.is24HourFormat(context)
+            val pattern = if (twentyFourHour) "HH:mm" else "h:mm a"
+            return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date(epochMillis))
+        }
+
+        /** Registered by [create] so [speakTime] can follow the device clock preference. */
+        @Volatile
+        private var appContext: Context? = null
 
         fun displayTime(epochMillis: Long): String =
             DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMillis))
 
         fun create(context: Context, dao: ReminderDao): ReminderManager {
             val appContext = context.applicationContext
+            this.appContext = appContext
             val alarmScheduler = ReminderAlarmScheduler(appContext)
             return ReminderManager(
                 dao = dao,

@@ -69,6 +69,11 @@ class AssistantCommandRunner(context: Context) {
         text: String,
         type: ConversationType = ConversationType.WAKE_WORD,
         onProgress: (String) -> Unit = {},
+        /**
+         * Outcome of the local speaker check for this turn when the user enabled the owner
+         * check: true = verified, false = rejected, null = not checked / no profile.
+         */
+        speakerVerified: Boolean? = null,
     ): AssistantReply {
         val spoken = text.trim()
         if (spoken.isEmpty()) return AssistantReply("I didn't catch that.")
@@ -84,7 +89,20 @@ class AssistantCommandRunner(context: Context) {
         val reply = when (parsed) {
             is CommandParseResult.Clarification -> AssistantReply(parsed.message)
             CommandParseResult.Conversation -> conversational(spoken, type, onProgress)
-            is CommandParseResult.Action -> action(parsed.command, type, onProgress)
+            is CommandParseResult.Action -> {
+                if (SpeakerGate.requiresVerification(appContext, parsed.command) && speakerVerified != true) {
+                    // The owner check is on and this turn could not be positively verified
+                    // (mismatch or no audio available, e.g. the shortcut path where Android's
+                    // SpeechRecognizer owns the microphone): nothing is run and the refusal is
+                    // stated plainly. An uncertain match is never treated as a match.
+                    AssistantReply(
+                        if (speakerVerified == false) SpeakerGate.REJECTION_MESSAGE
+                        else SpeakerGate.UNVERIFIED_MESSAGE,
+                    )
+                } else {
+                    action(parsed.command, type, onProgress)
+                }
+            }
         }
         addMessage(reply.text, MessageSender.ASSISTANT, type)
         return reply
@@ -206,6 +224,11 @@ class AssistantCommandRunner(context: Context) {
         }
     }
 
+    /**
+     * Speaks the reminder result exactly as [ReminderManager] reported it. A
+     * [ReminderWriteResult.Success] only exists once the row is stored *and* the OS alarm is
+     * armed, so this message cannot claim something that did not happen.
+     */
     private fun reminder(result: ReminderWriteResult): AssistantReply = when (result) {
         is ReminderWriteResult.Success -> AssistantReply(result.message)
         is ReminderWriteResult.Duplicate -> AssistantReply(result.message)

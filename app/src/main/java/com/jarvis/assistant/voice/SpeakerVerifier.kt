@@ -32,16 +32,40 @@ object SpeakerVerifier {
     private const val PREFERENCES = "friday_speaker_profile"
     private const val KEY_TEMPLATE = "template"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_THRESHOLD = "accept_distance"
 
     /** Feature-vector length: log-energy in N bands. */
     const val BANDS = 12
 
     /**
-     * Below this distance the voice is accepted. Chosen to be permissive: a false reject is
-     * much more likely than a false accept at this width, and this check is never the only
-     * barrier for sensitive actions.
+     * Default distance below which the voice is accepted. Chosen to be permissive: a false
+     * reject is much more likely than a false accept at this width, and this check is never
+     * the only barrier for sensitive actions.
      */
-    const val ACCEPT_DISTANCE = 1.35
+    const val ACCEPT_DISTANCE = 1.35f
+
+    /** Range the user-configurable confidence threshold may be set to. */
+    const val MIN_THRESHOLD = 0.60f
+    const val MAX_THRESHOLD = 2.50f
+
+    /** Current acceptance distance: the stored setting, or [ACCEPT_DISTANCE] when unset. */
+    fun threshold(context: Context): Float =
+        preferences(context).getFloat(KEY_THRESHOLD, ACCEPT_DISTANCE)
+            .coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
+
+    fun setThreshold(context: Context, distance: Float) {
+        preferences(context).edit { putFloat(KEY_THRESHOLD, distance.coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)) }
+    }
+
+    /** True when a distance is close enough to the profile to be accepted at that threshold. */
+    fun isMatch(distance: Double, threshold: Float = ACCEPT_DISTANCE): Boolean =
+        distance.isFinite() && distance <= threshold.toDouble()
+
+    /**
+     * A three-way outcome so callers can distinguish a clear match, a clear mismatch and an
+     * uncertain result instead of collapsing "cannot tell" into "rejected".
+     */
+    enum class Match { MATCH, NO_MATCH, UNCERTAIN }
 
     /**
      * 1. Soft gate. Allowed for convenience; a wrong acceptance is contained because nothing
@@ -103,14 +127,35 @@ object SpeakerVerifier {
     }
 
     /**
-     * @return true only when a stored profile exists and the sample is within
-     *   [ACCEPT_DISTANCE]. Any doubt (no profile, wrong length, not finite) is a rejection.
+     * @return true only when a stored profile exists and the sample is within the configured
+     *   acceptance distance. Any doubt (no profile, wrong length, not finite) is a rejection.
      */
-    fun verify(context: Context, sample: FloatArray): Boolean {
-        val template = loadTemplate(context) ?: return false
-        if (sample.size != BANDS || sample.any { !it.isFinite() }) return false
-        return distance(sample, template) <= ACCEPT_DISTANCE
+    fun verify(context: Context, sample: FloatArray): Boolean =
+        classify(context, sample) == Match.MATCH
+
+    /**
+     * Compares a sample with the profile and says how sure the result is.
+     *
+     * - A distance at or below the threshold is a [Match.MATCH].
+     * - A distance a little above it (within [UNCERTAIN_MARGIN]) is [Match.UNCERTAIN]: the
+     *   audio may be a different voice, or the same voice at a very different distance or
+     *   volume. Callers treat uncertain as *not verified* and say so rather than guessing.
+     * - Anything further away is [Match.NO_MATCH].
+     */
+    fun classify(context: Context, sample: FloatArray): Match {
+        val template = loadTemplate(context) ?: return Match.UNCERTAIN
+        if (sample.size != BANDS || sample.any { !it.isFinite() }) return Match.UNCERTAIN
+        val limit = threshold(context).toDouble()
+        val d = distance(sample, template)
+        return when {
+            d <= limit -> Match.MATCH
+            d <= limit * UNCERTAIN_MARGIN -> Match.UNCERTAIN
+            else -> Match.NO_MATCH
+        }
     }
+
+    /** A distance up to this multiple of the threshold is reported as uncertain, not rejected. */
+    private const val UNCERTAIN_MARGIN = 1.25
 
     /** Distance between a sample and the stored template, for diagnostics and tests. */
     fun distanceFromProfile(context: Context, sample: FloatArray): Double? {

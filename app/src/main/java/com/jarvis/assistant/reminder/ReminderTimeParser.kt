@@ -72,6 +72,14 @@ object ReminderTimeParser {
         val invalid: Boolean = false,
         /** True for a 1-12 hour with no AM/PM, which may be rolled to the next day. */
         val ambiguousHalf: Boolean = false,
+        /** True when the phrase named a part of the day but no clock time at all. */
+        val periodOnly: Boolean = false,
+        /**
+         * True when the phrase contained a *period word* (am/pm, morning, tonight) but the clock
+         * reader ignored it because the clock form already states its own half of the day.
+         * "at 5 in the morning" at 10:00 means tomorrow; "today at 8 am" is a real conflict.
+         */
+        val pinnedToday: Boolean = false,
     )
 
     private class Hour24(val hour: Int, val ambiguous: Boolean)
@@ -95,17 +103,24 @@ object ReminderTimeParser {
         val text = normalize(phrase)
         if (text.isBlank()) return ReminderTimeResult.NeedsClarification(ASK_TIME)
 
-        val period = when {
-            Regex("\\b(am|morning)\\b").containsMatchIn(text) -> Period.AM
-            Regex("\\b(pm|afternoon|evening|night|tonight)\\b").containsMatchIn(text) -> Period.PM
+        val digitPeriod = when {
+            Regex("\\b(am|morning|a\\.m\\.?)\\b").containsMatchIn(text) -> Period.AM
+            Regex("\\b(pm|afternoon|evening|night|tonight|p\\.m\\.?)\\b").containsMatchIn(text) -> Period.PM
             else -> Period.NONE
         }
-        val hadPeriod = period != Period.NONE
+
+        // A 24-hour reading such as "07:30" or "18:30" states its own half of the day, so it must
+        // not be combined with an AM/PM word: "at 5:30 o'clock pm" is 17:30, and "23:00" stays
+        // 23:00 whatever else the sentence says.
+        val is24h = isTwentyFourHourReading(text)
+        val period = if (is24h) Period.NONE else digitPeriod
+        val hadPeriod = digitPeriod != Period.NONE
 
         val clock = readClock(text, period) ?: return ReminderTimeResult.NeedsClarification(ASK_TIME)
-        // A period word without an hour ("tomorrow morning") is a valid day but not a time.
-        val periodOnly = !Regex("\\d").containsMatchIn(text) &&
-            Regex("\\b(morning|afternoon|evening|night)\\b").containsMatchIn(text)
+        // "Tomorrow morning" names a day and a half of the day but no clock time. It is only a
+        // *period-only* phrase when nothing in the sentence could have been read as an hour; a
+        // sentence such as "quarter past eight in the morning" does state a time.
+        val periodOnly = clock.periodOnly
         if (clock.invalid) {
             return ReminderTimeResult.Invalid(
                 if (clock.hour > 12 && hadPeriod) {
@@ -160,16 +175,27 @@ object ReminderTimeParser {
                 // only the *day* is in question and the next occurrence is always the right one.
                 // Asking here was the reported bug: it made a simple reminder take an extra
                 // round trip and feel slow.
-                shift == DayShift.TODAY && !saidToday ->
+                //
+                // "Tonight" also means *the coming night*, so "tonight at 11:59 PM" said at
+                // 23:00 is still today, and said at 00:05 is the coming evening - never a
+                // silently wrong day.
+                //
+                // A literal 24-hour reading ("07:30") is completely stated; "07:30" said at
+                // 10:00 is tomorrow's 07:30, not an error and not today's 07:30.
+                shift == DayShift.TODAY && (!saidToday || clock.pinnedToday || is24h || clock.ambiguousHalf) ->
                     calendar.add(Calendar.DAY_OF_YEAR, 1)
 
-                // The user pinned "today" explicitly, so the request is genuinely impossible.
+                // The user pinned "today" and named a clock time that already passed with no
+                // period word to override: the request is genuinely impossible.
                 else -> return ReminderTimeResult.NeedsClarification(
                     "That time has already passed today. Should I set it for tomorrow instead?",
                 )
             }
         }
 
+        // "07:30" and "14:45" state a clock reading literally; they must never be silently moved
+        // to a different day without saying so. When the next occurrence is tomorrow, the
+        // description says "tomorrow at ..." instead of just the time.
         return ReminderTimeResult.Resolved(
             epochMillis = calendar.timeInMillis,
             description = describe(calendar.timeInMillis, nowMillis, timeZone),
@@ -178,7 +204,11 @@ object ReminderTimeParser {
 
     /** "5:00 PM", or "tomorrow at 8:00 AM", so the confirmation names the day. */
     private fun describe(epochMillis: Long, nowMillis: Long, timeZone: TimeZone): String {
-        val time = SimpleDateFormat("h:mm a", Locale.getDefault()).apply { this.timeZone = timeZone }
+        // Mirror the phone's 12/24-hour setting in the confirmation, while the parser itself
+        // always accepts both forms. Locale-driven so an Indian 12-hour user sees AM/PM.
+        val twentyFourHour = ReminderManager.speakTime(epochMillis).matches(Regex("^\\d{1,2}:\\d{2}$"))
+        val pattern = if (twentyFourHour) "HH:mm" else "h:mm a"
+        val time = SimpleDateFormat(pattern, Locale.getDefault()).apply { this.timeZone = timeZone }
             .format(Date(epochMillis))
         val days = daysBetween(nowMillis, epochMillis, timeZone)
         return when (days) {
@@ -210,9 +240,40 @@ object ReminderTimeParser {
         else -> DayShift.TODAY
     }
 
+    /**
+     * True when the phrase contains a H:MM reading that states its own half of the day.
+     *
+     * Two forms qualify:
+     * - an hour above 12 ("18:30", "23:00"), which can only be a 24-hour clock;
+     * - a zero-padded hour ("07:30", "09:00"), the conventional way a 24-hour clock is written.
+     *
+     * "7:30 PM" is not 24-hour: 7 is unpadded and a valid 12-hour hour, so the PM still applies.
+     */
+    private fun isTwentyFourHourReading(text: String): Boolean =
+        Regex("\\b(\\d{2})[:.](\\d{2})\\b").findAll(text).any { match ->
+            val hour = match.groupValues[1].toIntOrNull() ?: return@any false
+            val minute = match.groupValues[2].toIntOrNull() ?: return@any false
+            val padded = match.groupValues[1].length == 2 && match.groupValues[1].startsWith("0")
+            val clockLike = hour in 13..23 || padded
+            clockLike && minute in 0..59
+        }
+
     /** Reads a clock time from [text]; null when nothing time-like is present. */
     private fun readClock(text: String, period: Period): Clock? {
-        // "quarter past five", "half past five", "quarter to six"
+        readClockTime(text, period)?.let { return it }
+        // Nothing readable as an hour. "Tomorrow morning" / "in the evening" is a day plus a
+        // part of the day, which is a valid request missing only the clock time - report that
+        // explicitly instead of pretending no time words were present.
+        return if (Regex("\\b(morning|afternoon|evening|night)\\b").containsMatchIn(text)) {
+            Clock(hour = 12, minute = 0, periodOnly = true)
+        } else {
+            null
+        }
+    }
+
+    /** The actual clock readers: quarter/half, o'clock, H:MM, spoken H MM, bare hour. */
+    private fun readClockTime(text: String, period: Period): Clock? {
+        // "quarter past five", "half past five", "quarter to six", "quarter past eight"
         Regex("\\b(quarter|half)\\s+(past|to)\\s+([a-z]+|[0-9]{1,2})").find(text)?.let { match ->
             val hour = spokenNumber(match.groupValues[3]) ?: return null
             val base = to24Hour(hour, period) ?: return Clock(hour, 0, invalid = true)
@@ -224,6 +285,24 @@ object ReminderTimeParser {
             }
         }
 
+        // "five o'clock", "5 o'clock pm", "8 o clock": the marker itself states that the number
+        // is an hour. An AM/PM written right after the marker belongs to it, so it is read here
+        // rather than relying on the sentence-wide period. The apostrophe may be straight (') or
+        // typographic (’): speech recognizers and keyboards both produce it.
+        Regex("\\b([a-z]+|[0-9]{1,2})\\s*o['\u2019]?\\s?clock\\b\\s*(a\\.?m\\.?|p\\.?m\\.?)?").find(text)?.let { match ->
+            val hour = spokenNumber(match.groupValues[1])
+            if (hour == null) return null
+            val localPeriod = when (match.groupValues[2].replace(".", "")) {
+                "am" -> Period.AM
+                "pm" -> Period.PM
+                else -> period
+            }
+            val base = to24Hour(hour, localPeriod) ?: return Clock(hour, 0, invalid = true)
+            // The hour came from an explicit "o'clock", so the time is fully stated: a passed
+            // time means the next occurrence, not a conflict.
+            return Clock(base.hour, 0, ambiguousHalf = base.ambiguous, pinnedToday = true)
+        }
+
         // "5:30 pm", "17:30", "5.30"
         Regex("\\b(\\d{1,2})[:.](\\d{2})\\b").find(text)?.let { match ->
             val hour = match.groupValues[1].toInt()
@@ -231,7 +310,9 @@ object ReminderTimeParser {
             if (minute !in 0..59) return Clock(0, 0, invalid = true)
             if (period == Period.NONE) {
                 if (hour !in 0..23) return Clock(hour, 0, invalid = true)
-                return Clock(hour, minute)
+                // A H:MM reading above 12 is a 24-hour clock ("18:30", "23:00"): the time is
+                // fully stated, so "07:30" said at 10:00 is tomorrow's 07:30, not a conflict.
+                return Clock(hour, minute, pinnedToday = isTwentyFourHourReading(text))
             }
             val base = to24Hour(hour, period) ?: return Clock(hour, 0, invalid = true)
             return Clock(base.hour, minute, ambiguousHalf = base.ambiguous)

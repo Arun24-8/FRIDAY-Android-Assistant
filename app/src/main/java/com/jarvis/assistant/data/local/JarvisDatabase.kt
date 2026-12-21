@@ -9,12 +9,15 @@ import androidx.room.RoomDatabase
         MessageEntity::class,
         ReminderEntity::class,
         FridayAlarmEntity::class,
+        StudySessionEntity::class,
+        StudyLogEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class JarvisDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
     abstract fun reminderDao(): ReminderDao
     abstract fun fridayAlarmDao(): FridayAlarmDao
+    abstract fun studySessionDao(): StudySessionDao
 }

@@ -97,6 +97,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled floating shortcut that opens a brief voice command session." />
         </service>
+        <!-- Re-arms background wake-word listening after a restart if the user left it enabled. -->
+        <receiver
+            android:name=".voice.WakeWordBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Re-shows the shortcut after a restart if the user left it enabled. -->
         <receiver
             android:name=".overlay.FloatingShortcutBootReceiver"

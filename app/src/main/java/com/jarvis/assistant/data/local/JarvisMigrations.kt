@@ -117,3 +117,63 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         )
     }
 }
+
+/**
+ * Adds the study timetable: session definitions plus per-occurrence logs.
+ *
+ * Purely additive and creates new tables only, so every existing conversation, reminder and
+ * alarm row is untouched. Sessions store their weekly pattern as a day bitmask and start/end
+ * as minute-of-day, which keeps recurring rules portable and free of time-zone surprises.
+ * Logs are written lazily (one row per occurrence that actually happened or was recorded) so
+ * the database does not grow a row for every future occurrence.
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS study_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                subject TEXT NOT NULL,
+                topic TEXT,
+                notes TEXT,
+                startTime INTEGER NOT NULL,
+                endTime INTEGER NOT NULL,
+                daysMask INTEGER NOT NULL,
+                reminderEnabled INTEGER NOT NULL DEFAULT 1,
+                soundRef TEXT,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_study_sessions_status ON study_sessions(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_study_sessions_startTime ON study_sessions(startTime)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS study_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                sessionId INTEGER NOT NULL,
+                startsAt INTEGER NOT NULL,
+                endsAt INTEGER NOT NULL,
+                subject TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                actualStartAt INTEGER,
+                completedAt INTEGER,
+                snoozeCount INTEGER NOT NULL DEFAULT 0,
+                nextAlertAt INTEGER,
+                note TEXT,
+                FOREIGN KEY(sessionId) REFERENCES study_sessions(id)
+                    ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                "index_study_logs_sessionId_startsAt ON study_logs(sessionId, startsAt)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_study_logs_startsAt ON study_logs(startsAt)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_study_logs_status ON study_logs(status)")
+    }
+}

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -19,6 +20,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
@@ -43,6 +45,7 @@ import com.jarvis.assistant.voice.MicrophoneCapture
 import com.jarvis.assistant.voice.Owner
 import com.jarvis.assistant.voice.ShortcutMode
 import com.jarvis.assistant.voice.ShortcutRuntime
+import com.jarvis.assistant.voice.SpeakerVerifier
 import com.jarvis.assistant.voice.SpeechOutputController
 import com.jarvis.assistant.voice.SpeechRecognitionController
 import com.jarvis.assistant.voice.WakeWordMode
@@ -108,6 +111,17 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private var foregroundStarted = false
     private var destroyed = false
     private var lastTapAt = 0L
+    /** Highest speech level the recognizer reported for the current command. */
+    private var peakRmsDuringCommand = -100f
+    /**
+     * Outcome of the local speaker check for the current command when the user enabled the
+     * owner check: true = matched, false = rejected, null = not checked.
+     *
+     * Android's `SpeechRecognizer` owns the microphone for the shortcut, so the command audio
+     * itself is not available to [MicrophoneCapture]. The check therefore leaves the result
+     * unverified rather than pretending an unverified speaker was verified.
+     */
+    private var speakerVerified: Boolean? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -191,24 +205,28 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
         windowManager = manager
         val density = resources.displayMetrics.density
         val sizePx = (BUBBLE_DP * density).toInt()
+        val bounds = usableBounds(sizePx)
+        val saved = FloatingShortcutPreferences.position(this@FloatingShortcutService)
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
             overlayType(),
+            // NOT_TOUCH_MODAL: touches outside the bubble go to the app underneath, so FRIDAY
+            // never steals a gesture meant for WhatsApp or Chrome.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            val saved = FloatingShortcutPreferences.position(this@FloatingShortcutService)
-            val metrics = resources.displayMetrics
-            x = saved?.first ?: (metrics.widthPixels - sizePx - (12 * density).toInt())
-            y = saved?.second ?: ((metrics.heightPixels * 0.62f).toInt())
+            val restored = restorePosition(saved, bounds)
+            x = restored?.first ?: (bounds.right - RESUME_MARGIN_DP * density).toInt()
+            y = restored?.second ?: (bounds.top + bounds.height() * 0.62f).toInt()
             // Clamp on restore: a position saved on a wider screen must not put the bubble
-            // off-screen after a rotation.
-            x = x.coerceIn(0, (metrics.widthPixels - sizePx).coerceAtLeast(0))
-            y = y.coerceIn(0, (metrics.heightPixels - sizePx).coerceAtLeast(0))
+            // off-screen after a rotation, a fold, or a status-bar change.
+            x = x.coerceIn(bounds.left.toInt(), bounds.right.toInt())
+            y = y.coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
         }
         layoutParams = params
 
@@ -221,6 +239,7 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
                     onClick = ::onBubbleTapped,
                     onDrag = ::onBubbleDragged,
                     onDragEnd = ::onBubbleDragEnded,
+                    bubbleSize = sizePx,
                 )
             }
         }
@@ -253,10 +272,113 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
         }
 
     /**
+     * The rectangle the bubble may occupy, in overlay window pixels.
+     *
+     * The overlay is added with `FLAG_LAYOUT_IN_SCREEN`, so `x`/`y` are measured from the very
+     * top-left of the *physical* display. That is why the status bar, the navigation bar and a
+     * camera cutout have to be added back here: without them the bubble can be dragged under the
+     * status bar (where it is unreadable) or behind the navigation gesture area (where it cannot
+     * be tapped).
+     *
+     * The bubble may sit *inside* the cutout band horizontally (there is usable screen to its
+     * left and right), but never so high that its centre would collide with the cutout.
+     */
+    private fun usableBounds(sizePx: Int): RectF {
+        val manager = if (windowManager != null) windowManager else getSystemService(WindowManager::class.java)
+        // The overlay is added with FLAG_LAYOUT_IN_SCREEN so x/y are physical-display pixels.
+        // maximumWindowMetrics.bounds is the full display rectangle, which is what those
+        // coordinates are relative to; displayMetrics can be inset by the system bars on
+        // some vendor builds.
+        val physical = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { manager?.maximumWindowMetrics?.bounds }.getOrNull()
+        } else {
+            null
+        }
+        val metrics = resources.displayMetrics
+        val bounds = if (physical != null && physical.width() > 0 && physical.height() > 0) {
+            RectF(physical.left.toFloat(), physical.top.toFloat(), physical.right.toFloat(), physical.bottom.toFloat())
+        } else {
+            RectF(0f, 0f, metrics.widthPixels.toFloat(), metrics.heightPixels.toFloat())
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return RectF(
+                bounds.left,
+                bounds.top,
+                (bounds.right - sizePx).coerceAtLeast(bounds.left),
+                (bounds.bottom - sizePx).coerceAtLeast(bounds.top),
+            )
+        }
+        val insets = manager?.currentWindowMetrics?.windowInsets
+            ?: runCatching { manager?.maximumWindowMetrics?.windowInsets }.getOrNull()
+        val safe = insets?.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val cutout = insets?.getInsets(WindowInsets.Type.displayCutout())
+        val left = (safe?.left ?: 0).toFloat()
+        val top = (safe?.top ?: 0).toFloat()
+        val right = (bounds.right - (safe?.right ?: 0)).toFloat()
+        var bottom = (bounds.bottom - (safe?.bottom ?: 0)).toFloat()
+        // Never taller than the physical display even if an inset is reported twice.
+        bottom = bottom.coerceAtMost(bounds.bottom)
+        val maxX = (right - sizePx).coerceAtLeast(left)
+        val maxY = (bottom - sizePx).coerceAtLeast(top)
+        // Cutout: keep the whole bubble below the cutout's lower edge.
+        val cutoutFloor = top + (cutout?.top ?: 0)
+        val minY = if ((cutout?.top ?: 0) > 0) minOf(cutoutFloor, maxY) else top
+        return RectF(minOf(left, maxX), minOf(minY, maxY), maxX, maxY)
+    }
+
+    /**
+     * Re-maps a saved pixel position onto today's screen.
+     *
+     * If the geometry changed (rotation, fold/unfold, display-size change), the saved pixel is
+     * rescaled by the ratio of the screens rather than being clamped to an edge, so "bottom
+     * right" on the portrait screen is still "bottom right" on the landscape one.
+     */
+    private fun restorePosition(
+        saved: Pair<Int, Int>?,
+        bounds: RectF,
+    ): Pair<Int, Int>? {
+        if (saved == null) return null
+        val geometry = FloatingShortcutPreferences.savedGeometry(this)
+        // Measure the screen the same way [showBubble] saved it: the physical display
+        // rectangle the overlay's FLAG_LAYOUT_IN_SCREEN coordinates are relative to.
+        val manager = if (windowManager != null) windowManager else getSystemService(WindowManager::class.java)
+        val physical = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { manager?.maximumWindowMetrics?.bounds }.getOrNull()
+        } else {
+            null
+        }
+        val metrics = resources.displayMetrics
+        val width = physical?.width()?.takeIf { it > 0 } ?: metrics.widthPixels
+        val height = physical?.height()?.takeIf { it > 0 } ?: metrics.heightPixels
+        if (geometry == null || geometry.width <= 0 || geometry.height <= 0) {
+            return saved.first to saved.second
+        }
+        val scaleX = width.toFloat() / geometry.width
+        val scaleY = height.toFloat() / geometry.height
+        // Same screen (only the insets moved): keep the exact pixel so a deliberate placement
+        // near a corner does not drift every time the service restarts.
+        val sameScreen = kotlin.math.abs(scaleX - 1f) < 0.06f && kotlin.math.abs(scaleY - 1f) < 0.06f
+        if (sameScreen) return saved.first to saved.second
+        val rescaledX = (saved.first * scaleX).toInt()
+        val rescaledY = (saved.second * scaleY).toInt()
+        return rescaledX.coerceIn(bounds.left.toInt(), bounds.right.toInt()) to
+            rescaledY.coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
+    }
+
+    /**
      * Drag handling.
      *
      * A drag is distinguished from a tap by movement, not by a long press, so a quick tap always
-     * activates FRIDAY and a deliberate drag never does. The position is saved on release.
+     * activates FRIDAY and a deliberate drag never does:
+     * - [DRAG_SLOP_DP], scaled by screen density, of movement starts a drag (deliberate, not
+     *   a shaky finger);
+     * - once dragging, the release saves the position and **does not** activate FRIDAY;
+     * - a tap that never became a drag activates.
+     *
+     * The position is free: up, down, left, right and everywhere in between are all allowed,
+     * clamped only to the usable inset-aware rectangle.
      */
     @SuppressLint("ClickableViewAccessibility")
     private fun attachTouchHandling(view: View) {
@@ -265,6 +387,11 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
         var touchX = 0f
         var touchY = 0f
         var dragging = false
+        var downAt = 0L
+        // A density-scaled threshold: 14 *raw* pixels is a hair-trigger on a 440 dpi screen
+        // (a shaky tap started a drag), while the same number on a low-density screen was
+        // too large. 8 dp is the platform's own touch slop.
+        val dragSlop = DRAG_SLOP_DP * resources.displayMetrics.density
         view.setOnTouchListener { _, event ->
             val params = layoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
@@ -274,23 +401,32 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
                     touchX = event.rawX
                     touchY = event.rawY
                     dragging = false
+                    downAt = System.currentTimeMillis()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - touchX
                     val dy = event.rawY - touchY
-                    if (!dragging && abs(dx) + abs(dy) > DRAG_SLOP_PX) dragging = true
+                    // Compare Euclidean distance so a diagonal drag starts as easily as a
+                    // straight one, and a small jitter in either axis never becomes a drag.
+                    if (!dragging && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > dragSlop) {
+                        dragging = true
+                    }
                     if (dragging) {
-                        params.x = (initialX + dx).toInt()
-                        params.y = (initialY + dy).toInt()
-                        onBubbleDragged(params.x, params.y)
+                        val sizePx = params.width
+                        val bounds = usableBounds(sizePx)
+                        // The bubble must not overshoot the screen while the finger is outside
+                        // it: clamping the *content* position keeps the drag natural.
+                        val x = (initialX + dx).toInt().coerceIn(bounds.left.toInt(), bounds.right.toInt())
+                        val y = (initialY + dy).toInt().coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
+                        onBubbleDragged(x, y)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragging) {
                         onBubbleDragEnded(params.x, params.y)
-                    } else {
+                    } else if (System.currentTimeMillis() - downAt <= TAP_MAX_MS) {
                         view.performClick()
                         onBubbleTapped()
                     }
@@ -308,24 +444,38 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private fun onBubbleDragged(x: Int, y: Int) {
         val params = layoutParams ?: return
         val manager = windowManager ?: return
-        params.x = x
-        params.y = y
+        val bounds = usableBounds(params.width)
+        params.x = x.coerceIn(bounds.left.toInt(), bounds.right.toInt())
+        params.y = y.coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
         runCatching { bubble?.let { manager.updateViewLayout(it, params) } }
     }
 
+    /**
+     * Saves the release position exactly as placed. It is *not* snapped to an edge: the user
+     * moved it there deliberately.
+     */
     private fun onBubbleDragEnded(x: Int, y: Int) {
-        val metrics = resources.displayMetrics
-        val sizePx = (BUBBLE_DP * resources.displayMetrics.density).toInt()
-        // Snap to the nearer horizontal edge: keeps the bubble out of the middle of the screen
-        // and out of the way of most content, while still remembering the vertical position.
-        val snappedX = if (x + sizePx / 2 < metrics.widthPixels / 2) {
-            (8 * resources.displayMetrics.density).toInt()
+        val params = layoutParams ?: return
+        val bounds = usableBounds(params.width)
+        val clampedX = x.coerceIn(bounds.left.toInt(), bounds.right.toInt())
+        val clampedY = y.coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
+        onBubbleDragged(clampedX, clampedY)
+        FloatingShortcutPreferences.setPosition(this, clampedX, clampedY)
+        // Save against the same physical-display geometry that [restorePosition] compares
+        // with, so a rotation on a cutout display does not mis-scale the saved pixel.
+        val manager = if (windowManager != null) windowManager else getSystemService(WindowManager::class.java)
+        val physical = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { manager?.maximumWindowMetrics?.bounds }.getOrNull()
         } else {
-            metrics.widthPixels - sizePx - (8 * resources.displayMetrics.density).toInt()
+            null
         }
-        val clampedY = y.coerceIn(0, (metrics.heightPixels - sizePx).coerceAtLeast(0))
-        onBubbleDragged(snappedX, clampedY)
-        FloatingShortcutPreferences.setPosition(this, snappedX, clampedY)
+        FloatingShortcutPreferences.setGeometry(
+            this,
+            physical?.width()?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
+            physical?.height()?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels,
+            params.width,
+        )
+        Log.i(TAG, "Shortcut position saved: $clampedX,$clampedY.")
     }
 
     // -- Activation ------------------------------------------------------------------------
@@ -364,6 +514,8 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
 
     private fun startListening() {
         Log.i(TAG, "Shortcut tapped: acquiring microphone and starting recognition.")
+        peakRmsDuringCommand = -100f
+        speakerVerified = null
         ShortcutRuntime.update(ShortcutMode.LISTENING, caption = "Listening…")
         // Promote with the microphone type so Android shows the microphone indicator and the
         // process keeps the device while the screen is off.
@@ -374,6 +526,23 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
             listener = this,
             onDeviceOnly = true,
         ).also { it.start() }
+    }
+
+    /**
+     * Records the speech level the recognizer reports while the command is spoken.
+     *
+     * Android's `SpeechRecognizer` owns the microphone during command recognition, so FRIDAY
+     * cannot tap that stream for a second analysis. The level is kept only to report an
+     * *uncertain* owner match honestly ("too quiet to tell"), never as identification.
+     */
+    private fun noteOwnerCheckLevel(rmsdB: Float) {
+        if (!SpeakerVerifier.isEnabled(applicationContext)) return
+        peakRmsDuringCommand = maxOf(peakRmsDuringCommand, rmsdB)
+        // Recognition is not identity, and Android's SpeechRecognizer owns the microphone for
+        // the shortcut, so there is no command audio to compare with the enrolled profile.
+        // Leaving this null means "not verified" (never "verified"); the gate then refuses
+        // sensitive commands with an honest explanation instead of guessing.
+        speakerVerified = null
     }
 
     private fun promoteWithMicrophoneType() {
@@ -395,6 +564,7 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
     }
 
     override fun onInputLevel(rmsdB: Float) {
+        noteOwnerCheckLevel(rmsdB)
         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         val current = ShortcutRuntime.state.value
         if (current.mode == ShortcutMode.LISTENING) {
@@ -415,6 +585,7 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
                 runner.run(
                     text = text,
                     type = ConversationType.WAKE_WORD,
+                    speakerVerified = speakerVerified,
                     onProgress = { status ->
                         ShortcutRuntime.update(ShortcutMode.PROCESSING, caption = status)
                     },
@@ -544,6 +715,23 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
         windowManager = null
     }
 
+    /**
+     * Rotation, fold/unfold or a display-size change moves the usable rectangle. Re-clamp the
+     * bubble into the new bounds so it can never end up off-screen or under the status bar.
+     */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val params = layoutParams ?: return
+        val view = bubble ?: return
+        val manager = windowManager ?: return
+        val bounds = usableBounds(params.width)
+        params.x = params.x.coerceIn(bounds.left.toInt(), bounds.right.toInt())
+        params.y = params.y.coerceIn(bounds.top.toInt(), bounds.bottom.toInt())
+        runCatching { manager.updateViewLayout(view, params) }
+        // Persist the re-clamped position so a restart after rotation stays on-screen too.
+        FloatingShortcutPreferences.setPosition(this, params.x, params.y)
+    }
+
     override fun onDestroy() {
         destroyed = true
         removeBubble()
@@ -613,9 +801,15 @@ class FloatingShortcutService : Service(), LifecycleOwner, ViewModelStoreOwner,
         private const val TAG = "FridayShortcut"
         private const val NOTIFICATION_CHANNEL_ID = "friday_floating_shortcut"
         private const val NOTIFICATION_ID = 4302
-        private const val BUBBLE_DP = 56
-        private const val DRAG_SLOP_PX = 12f
+        private const val BUBBLE_DP = 84
+        /** Finger movement that starts a drag, in dp (scaled by screen density at runtime).
+         * Below it, movement is still a tap. */
+        private const val DRAG_SLOP_DP = 8f
+        /** A release after this long is not treated as an activation. */
+        private const val TAP_MAX_MS = 600L
         private const val TAP_DEBOUNCE_MS = 600L
+        /** Gap between the resting bubble and the right screen edge. */
+        private const val RESUME_MARGIN_DP = 8
 
         /** Starts the service if the preference is on and the overlay permission is granted. */
         fun start(context: Context): Boolean {

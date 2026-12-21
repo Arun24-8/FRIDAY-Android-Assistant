@@ -21,17 +21,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.assistant.MainActivity
-import com.jarvis.assistant.command.AssistantCommand
-import com.jarvis.assistant.command.CommandParseResult
-import com.jarvis.assistant.command.CommandParser
+import com.jarvis.assistant.command.AssistantCommandRunner
 import com.jarvis.assistant.data.local.JarvisDatabaseFactory
 import com.jarvis.assistant.data.repository.AssistantPreferences
 import com.jarvis.assistant.data.repository.ConversationRepository
-import com.jarvis.assistant.data.repository.LocalResponseProvider
 import com.jarvis.assistant.model.ConversationType
-import com.jarvis.assistant.model.MessageSender
-import com.jarvis.assistant.search.DuckDuckGoSearchClient
-import com.jarvis.assistant.search.WebSearchAnswerComposer
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -89,12 +83,15 @@ class WakeWordService : Service(),
     private var speechOutput: SpeechOutputController? = null
     @Volatile private var speechPurpose = SpeechPurpose.NONE
     private lateinit var repository: ConversationRepository
-    private val responseProvider = LocalResponseProvider()
-    private val commandParser = CommandParser()
-    private val webSearchClient = DuckDuckGoSearchClient()
+    /** The shared command pipeline: identical behaviour for the wake word and the shortcut. */
+    private val commandRunner by lazy {
+        AssistantCommandRunner(applicationContext)
+    }
     private var foregroundStarted = false
     private var screenOffWakeLock: PowerManager.WakeLock? = null
     @Volatile private var stopping = false
+    /** Speaker-check outcome of the utterance that activated the current command, if any. */
+    @Volatile private var pendingSpeakerVerified: Boolean? = null
 
     /** Consecutive microphone read failures; re-opening the recorder resets it. */
     private val captureHealthFailures = java.util.concurrent.atomic.AtomicInteger(0)
@@ -183,6 +180,11 @@ class WakeWordService : Service(),
             var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
             val capture = MicrophoneCapture(applicationContext)
             var detectedWakeWord = false
+            // A short rolling window of recent audio (about 3 s), only kept while the owner
+            // check is on. It is never written to disk and never uploaded.
+            val signatureEnabled = SpeakerVerifier.isEnabled(applicationContext)
+            val recentAudio = AudioRing(seconds = 3, sampleRate = SAMPLE_RATE)
+            var detectionAudio: FloatArray? = null
             try {
                 // The microphone is a single device. If the floating shortcut (or foreground
                 // Tap & Speak) owns it, wait here instead of opening a second AudioRecord: two
@@ -237,6 +239,13 @@ class WakeWordService : Service(),
                         continue
                     }
                     captureHealthFailures.set(0)
+                    // The waiting orb shows this: FRIDAY looks alive while it is armed, and the
+                    // user can see that the microphone really is hearing something.
+                    WakeWordLevel.update(block.level)
+                    // Keep the recent audio: the activation utterance is the only speech FRIDAY
+                    // itself captures, so it is also the only audio it can use to check *who*
+                    // said "FRIDAY" without asking the user to speak twice.
+                    if (signatureEnabled) recentAudio.add(block.samples)
                     // Log an audio level every ~2 s so a quiet or dead microphone is visible.
                     if (++levelLogCounter % 20 == 0) {
                         Log.i(TAG, "Mic level=%.2f".format(block.level))
@@ -255,6 +264,9 @@ class WakeWordService : Service(),
                                         "at ${result.timestamps.lastOrNull() ?: 0f}s",
                                 )
                                 detectedWakeWord = true
+                                // Preserve the utterances that scored above the engine threshold:
+                                // the phrase itself, not the silence around it.
+                                detectionAudio = recentAudio.toFloatArray()
                                 loopRequested.set(false)
                                 break
                             } else {
@@ -274,6 +286,7 @@ class WakeWordService : Service(),
             } finally {
                 Log.i(TAG, "Releasing microphone and keyword stream (finally).")
                 loopRequested.set(false)
+                WakeWordLevel.reset()
                 capture.close()
                 // Releasing the arbiter is what lets the floating shortcut take over, and what
                 // lets this loop start again when the shortcut finishes.
@@ -281,13 +294,40 @@ class WakeWordService : Service(),
                 stream?.release()
             }
             if (detectedWakeWord && !stopping) {
-                mainHandler.post(::onWakeWordDetected)
+                // Mark the transition BEFORE anything releases the microphone: the arbiter
+                // observer resumes capture only while the runtime is WAITING_FOR_WAKE_WORD,
+                // so changing the mode here stops it from immediately re-arming a duplicate
+                // capture loop when the ``finally`` block below releases the microphone.
+                WakeWordRuntime.update(WakeWordMode.COMMAND_LISTENING, "FRIDAY heard you.")
+                // Evaluate the owner check *after* the capture loop has exited and released the
+                // microphone, so verification can never delay or block wake-word detection.
+                val speakerOk: Boolean? = if (signatureEnabled && detectionAudio != null) {
+                    val audio = detectionAudio!!
+                    val pcm = ShortArray(audio.size) {
+                        (audio[it] * 32_768f).toInt().coerceIn(-32_768, 32_767).toShort()
+                    }
+                    val fingerprint = SpeakerVerifier.fingerprint(pcm)
+                    // MATCH = verified; UNCERTAIN and NO_MATCH both count as not verified, so
+                    // an unclear result can never pass a sensitive command through.
+                    fingerprint != null &&
+                        SpeakerVerifier.classify(applicationContext, fingerprint) ==
+                        SpeakerVerifier.Match.MATCH
+                } else {
+                    null
+                }
+                mainHandler.post { onWakeWordDetected(speakerOk) }
             }
         }
     }
 
-    private fun onWakeWordDetected() {
+    private fun onWakeWordDetected(speakerVerified: Boolean?) {
         if (stopping) return
+        // The outcome is carried into the command turn instead of rejecting at the wake word:
+        // the wake-word stage must never be blocked, and the user still gets to see FRIDAY
+        // listening before the command is accepted or refused. A rejection is decided in
+        // [AssistantCommandRunner] once the command is known.
+        pendingSpeakerVerified = speakerVerified
+        Log.i(TAG, "Wake word detected (speakerVerified=$speakerVerified).")
         Log.i(TAG, "Transition: WAITING_FOR_WAKE_WORD -> COMMAND_LISTENING (cue spoken).")
         // Android's SpeechRecognizer will open the microphone itself, so FRIDAY must let go of
         // whatever it holds first; otherwise both captures fight and one returns silence.
@@ -329,11 +369,25 @@ class WakeWordService : Service(),
         updateNotification("Processing command on this device")
         serviceScope.launch {
             try {
-                val parsed = commandParser.parse(text)
-                val activityCommand = (parsed as? CommandParseResult.Action)
-                    ?.command
-                    ?.takeIf { command -> ForegroundCommandPolicy.requiresForeground(command) }
-                if (activityCommand != null) {
+                // One shared pipeline for both activation paths. [AssistantCommandRunner] handles
+                // reminders, reminders listed/cancelled by title, battery, time, web search and
+                // alarms with exactly the same [CommandParser] and [ReminderManager] as the app,
+                // so "remind me at 8 PM" is created from the background with no Activity at all.
+                val reply = commandRunner.run(
+                    text = text,
+                    type = ConversationType.WAKE_WORD,
+                    speakerVerified = pendingSpeakerVerified,
+                    onProgress = { status ->
+                        mainHandler.post {
+                            if (!stopping) {
+                                WakeWordRuntime.update(WakeWordMode.PROCESSING, status)
+                                updateNotification(status)
+                            }
+                        }
+                    },
+                )
+
+                if (reply.needsForeground) {
                     val keyguard = getSystemService(android.app.KeyguardManager::class.java)
                     val deviceLocked = keyguard.isDeviceLocked || keyguard.isKeyguardLocked
                     val saved = try {
@@ -370,75 +424,19 @@ class WakeWordService : Service(),
                     return@launch
                 }
 
-                repository.addMessage(text, MessageSender.USER, ConversationType.WAKE_WORD)
-                val explicitSearch = (parsed as? CommandParseResult.Action)
-                    ?.command as? AssistantCommand.WebSearch
-                val isGeneralQuestion = parsed == CommandParseResult.Conversation &&
-                    responseProvider.respondToKnown(text) == null
-                val shouldSearch = explicitSearch != null || isGeneralQuestion
-                val searchEnabled = AssistantPreferences.isWebSearchEnabled(applicationContext)
-                val (response, spokenResponse) = when {
-                    shouldSearch && !searchEnabled -> {
-                        val disabledMessage = "Web search is off. You can turn it on in FRIDAY Settings."
-                        disabledMessage to disabledMessage
-                    }
-
-                    shouldSearch -> {
-                        val query = explicitSearch?.query ?: text
-                        WakeWordRuntime.update(
-                            WakeWordMode.PROCESSING,
-                            "Searching the public web with the recognized question text.",
-                        )
-                        updateNotification("Searching public web results")
-                        try {
-                            val answer = WebSearchAnswerComposer.compose(webSearchClient.search(query))
-                            if (answer == null) {
-                                val emptyMessage =
-                                    "I couldn't find useful web results for that question. Try rephrasing it."
-                                emptyMessage to emptyMessage
-                            } else {
-                                answer.conversationText() to answer.spokenSummary
-                            }
-                        } catch (error: java.io.IOException) {
-                            val failureMessage =
-                                "I couldn't reach the free web-search service. Check your connection and try again."
-                            failureMessage to failureMessage
-                        } catch (error: IllegalArgumentException) {
-                            val failureMessage = error.message ?: "Please try a shorter web-search question."
-                            failureMessage to failureMessage
-                        }
-                    }
-
-                    else -> {
-                        val localAnswer = if (
-                            parsed is CommandParseResult.Action &&
-                            parsed.command == AssistantCommand.Battery
-                        ) {
-                            batteryResponse()
-                        } else {
-                            responseProvider.respondTo(text)
-                        }
-                        localAnswer to localAnswer
-                    }
-                }
-                repository.addMessage(
-                    response,
-                    MessageSender.ASSISTANT,
-                    ConversationType.WAKE_WORD,
-                )
                 withContext(Dispatchers.Main) {
                     if (!stopping) {
-                        Log.i(TAG, "Speaking response: '$response'. Transition: PROCESSING -> SPEAKING.")
+                        Log.i(TAG, "Speaking response. Transition: PROCESSING -> SPEAKING.")
                         WakeWordRuntime.update(WakeWordMode.SPEAKING, "FRIDAY is responding.")
                         updateNotification("FRIDAY is speaking")
                         speechPurpose = SpeechPurpose.RESPONSE
-                        speechOutput?.speak(spokenResponse)
+                        speechOutput?.speak(reply.spoken)
                     }
                 }
             } catch (error: Exception) {
                 Log.e(TAG, "Could not process voice command", error)
                 withContext(Dispatchers.Main) {
-                    if (!stopping) returnToWakeWord("Could not save the conversation. Listening again.")
+                    if (!stopping) returnToWakeWord("I could not finish that. Listening again.")
                 }
             }
             Log.i(TAG, "Command processing finished.")
@@ -490,6 +488,7 @@ class WakeWordService : Service(),
 
     private fun returnToWakeWord(message: String? = null) {
         if (stopping) return
+        pendingSpeakerVerified = null
         Log.i(TAG, "Returning to wake-word detection${if (message != null) " (reason: $message)" else ""}.")
         WakeWordRuntime.update(WakeWordMode.STARTING, message ?: "Returning to wake-word listening.")
         startKeywordSpotting()
@@ -548,19 +547,6 @@ class WakeWordService : Service(),
         updateNotification(message)
         speechPurpose = SpeechPurpose.RESPONSE
         speechOutput?.speak(message)
-    }
-
-    private fun batteryResponse(): String {
-        val manager = getSystemService(android.os.BatteryManager::class.java)
-        val level = manager.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        if (level !in 0..100) return "I couldn't read the battery level."
-        val status = registerReceiver(
-            null,
-            android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-        )?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == android.os.BatteryManager.BATTERY_STATUS_FULL
-        return "Battery is at $level percent${if (charging) " and charging" else ""}."
     }
 
     private fun postPendingCommandNotification(deviceLocked: Boolean) {

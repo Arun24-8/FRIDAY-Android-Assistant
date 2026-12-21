@@ -45,12 +45,16 @@ object WakeWordKeywords {
      * - `F RY DAY`  r-coloured vowel ("fry-day", "frriday", "fridai" spoken quickly)
      * - `F R I DAY` enunciated consonants, common in careful Indian English
      * - `F RI D E`  clipped final vowel ("friday")
+     * - `▁FE R A Y DAY` the "Fraiday"/"Freday" vowel, very common in Indian English
+     *
+     * All five decode to the same word. None of them is a second trigger phrase.
      */
     val VARIANT_RULES: List<Variant> = listOf(
         Variant(listOf(WORD_START + "F", "RI", "DAY")),
         Variant(listOf(WORD_START + "F", "RY", "DAY")),
         Variant(listOf(WORD_START + "F", "R", "I", "DAY")),
         Variant(listOf(WORD_START + "F", "RI", "D", "E")),
+        Variant(listOf(WORD_START + "FE", "R", "A", "Y", "DAY")),
     )
 
     /** The variants as readable text, for diagnostics and UI copy. */
@@ -68,6 +72,9 @@ object WakeWordKeywords {
      * With `@FRIDAY` sherpa reports the label; without it, the joined token text. Both are
      * reduced to their letters before comparison, so a token boundary or punctuation cannot
      * change the answer, but a different phrase cannot be smuggled in.
+     *
+     * The spelling variants (fridai, fryday, fraiday) are keywords.txt *paths*, not accepted
+     * text: whatever path fires, sherpa's decoded label is `FRIDAY`.
      */
     fun isAccepted(decodedKeyword: String): Boolean {
         val raw = decodedKeyword.trim()

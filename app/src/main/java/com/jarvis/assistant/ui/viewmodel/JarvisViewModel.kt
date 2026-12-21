@@ -123,6 +123,15 @@ class JarvisViewModel(
     private val _voiceProfileExists = MutableStateFlow(SpeakerVerifier.hasProfile(appContext))
     val voiceProfileExists: StateFlow<Boolean> = _voiceProfileExists.asStateFlow()
 
+    /** Acceptance distance for the local speaker check (lower = stricter). */
+    private val _voiceThreshold = MutableStateFlow(SpeakerVerifier.threshold(appContext))
+    val voiceThreshold: StateFlow<Float> = _voiceThreshold.asStateFlow()
+
+    fun setVoiceThreshold(distance: Float) {
+        SpeakerVerifier.setThreshold(appContext, distance)
+        _voiceThreshold.value = SpeakerVerifier.threshold(appContext)
+    }
+
     /** Enables or disables the local owner check. Never bypasses the device lock. */
     fun setWakeWordSensitivity(sensitivity: WakeWordSensitivity) {
         WakeWordSensitivityStore.setSensitivity(appContext, sensitivity)
@@ -155,6 +164,7 @@ class JarvisViewModel(
     private val settingsController =
         com.jarvis.assistant.settings.SettingsController(appContext)
     private val voiceTestRecorder = com.jarvis.assistant.voice.VoiceTestRecorder(appContext)
+    private val voiceEnrolmentRecorder = com.jarvis.assistant.voice.VoiceEnrolmentRecorder(appContext)
 
     private val _floatingShortcut =
         MutableStateFlow(settingsController.floatingShortcutSettings())
@@ -164,6 +174,10 @@ class JarvisViewModel(
     val reminderSound: StateFlow<ReminderSoundSettings> = _reminderSound.asStateFlow()
 
     val voiceTest: StateFlow<VoiceTestSettings> = voiceTestRecorder.state
+
+    /** Live state of the explicit owner voice enrolment flow. */
+    val voiceEnrolment: StateFlow<com.jarvis.assistant.ui.screens.VoiceEnrolment> =
+        voiceEnrolmentRecorder.state
 
     /**
      * Re-reads every settings value that depends on Android state (permissions, service
@@ -261,6 +275,28 @@ class JarvisViewModel(
             return
         }
         voiceTestRecorder.start()
+    }
+
+    /** Starts the explicit enrolment: the user asks for it, then speaks three samples. */
+    fun startVoiceEnrolment() {
+        if (ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            _notice.value = "Allow microphone access to enrol your voice."
+            return
+        }
+        voiceEnrolmentRecorder.start()
+    }
+
+    fun cancelVoiceEnrolment() {
+        voiceEnrolmentRecorder.cancel()
+    }
+
+    /** Removes the stored speaker template and disables the owner check with it. */
+    fun forgetVoiceProfile() {
+        voiceEnrolmentRecorder.forget()
+        refreshSettingsState()
+        _notice.value = "Voice profile removed. FRIDAY answers anyone who says its wake word."
     }
 
     private val _pendingAction = MutableStateFlow<PendingCommand?>(null)
